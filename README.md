@@ -1,0 +1,63 @@
+# Symcon EnergyManager – Version 0.1.0 (Entwicklungsstand)
+
+Eigenständiges **IP-Symcon-9.1-Modul** mit lesender Stundenprognose für SmartCharge, ohne Steuerungsbefehle. Die Architektur ist für GitHub-Installation per Symcon Module Control vorbereitet. **Nicht an einer laufenden Symcon-9.1-Installation getestet; nur PHP-/Offline-Schema- und Mocktests.**
+
+## Installation über GitHub
+
+1. Neues GitHub-Repository anlegen, zum Beispiel `SymconEnergyManager`.
+2. Den **INHALT** dieses Paketordners ins Root des Repositorys kopieren: `library.json`, `EnergyManager/module.json`, `EnergyManager/module.php` usw. (Nicht das ZIP als einzelne Datei in GitHub hochladen.)
+3. Änderungen nach `main` committen; anschließend in Symcon **Kern-Instanzen > Module > +** die HTTPS-Repositoryadresse eintragen.
+4. Neue Instanz **Symcon EnergyManager** erstellen. Nach Updates im Modul-Control aktualisieren.
+5. In der Instanz die Standardquellen suchen lassen und die Treffer prüfen. Auf Wunsch den Übernahme-Button betätigen, ansonsten Variablen manuell auswählen und **Übernehmen** klicken.
+6. Hausmesspunkt-Abgrenzung **explizit bestätigen**; bei vorhandenen Speichern Speicherplanung mit Kapazität, Ziel-SoC und Ladeleistung konfigurieren. Ohne diese Angaben wird kein scheinbar freies PV-Budget ausgewiesen.
+7. **Prognose jetzt neu berechnen** klicken, danach `ForecastDiagnostic` und `ForecastSnapshot` prüfen.
+8. Schnittstellenaufruf (zunächst Test/SIMULATION):
+
+```php
+$json = SEM_GetForecast(12345, 'smartcharge-main'); // 12345 durch EnergyManager-Instanz ersetzen
+$data = json_decode($json, true);
+IPS_LogMessage('EnergyManager Test', json_encode([
+    'status' => $data['status'] ?? '?',
+    'issues' => $data['issues'] ?? [],
+    'slots' => count($data['slots'] ?? [])
+]));
+```
+
+## Wichtige Eingaben
+
+- **PVWetter-Instanz** (manuell auswählbar) und deren `DWD_PV_LEISTUNG_24H_JSON`, `DWD_PV_LEISTUNG_24H_VALID`. Autoerkennung sucht die Ident-Kennungen; **das genaue JSON-Format muss anhand deiner realen Daten gegengeprüft werden**. Die aktuelle Fassung versteht die Container `slots`, `hours`, `hourly`, `intervals`, `forecast`, `data`, `points`, `values` und mehrere gebräuchliche Feldnamen. Wenn die Diagnose `pv_forecast_missing_or_unrecognized` meldet, einen anonymisierten JSON-Ausschnitt bereitstellen; keine fiktiven Daten als gültige Prognose übernehmen.
+- **Hausleistung**: Ganzzahlig/Float, in W; bei kW `HousePowerScale=1000`. Archiv verwendet stündliche Mittelwerte (AC-Aggregate, nicht Zählerstände!).
+- **Messpunkt-Abgrenzung**: `Hauswert enthält KEINE ...` nur wählen, wenn wirklich auch Speicherladung und separat geplante flexible Lasten ausgeschlossen sind. Alternativ Hauswert inklusive Wallbox auswählen, sofern die Wallboxleistung **separat archiviert** ist und der Hauswert KEINE Speicherladung enthält. Fehlende Abgrenzung sperrt die Budgetprognose. Andere flexible Lasten werden v0.1 noch nicht geplant.
+- **Stationärer Speicher**: Bei Batterie die geschätzte Speicher-PV-Ladeplanung aktivieren, SoC-Variable, nutzbare Kapazität in kWh, Ladeziel in % und max. Ladeleistung in W angeben. Bei einer Anlage ohne Hausspeicher die ausdrückliche Bestätigung „KEIN ... Speicher“ verwenden. Eine Batterie darf nicht als 0 W verschwiegen werden. V0.1 bildet einfache PV-Ladung ab, keine Batterieentladung und keine Prognose des zukünftigen Haus-Akkubedarfs.
+- **Wetter / Heizung / Warmwasser**: Optional Außentemperatur und separate stündliche Wetter-JSON-Reihe hinterlegen. Bei historisch geloggter Außentemperatur werden ähnliche Wetterstunden im Archiv höher gewichtet. Warmwasser- und Vorlauftemperatur können die Gewichtung naher Stunden beeinflussen; Rücklauf- und geschätzte 2000-W-Verdichterleistung erscheinen zunächst in der Diagnose. Eine ungemessene WP wird nicht pauschal zusätzlich auf die Hausleistung aufgeschlagen.
+- **Verbraucherkennung**: `AllowedConsumers` enthält `smartcharge-main` und kann als kommaseparierte Liste erweitert werden. Eine **nicht registrierte** Kennung liefert `status=unavailable` mit `unknown_consumer`.
+
+## Öffentliche Schnittstellen
+
+```php
+SEM_GetForecast($instanceID, 'smartcharge-main'); // Cache lesen, KEINE Neuberechnung
+SEM_Recalculate($instanceID);                      // einmalige neue Berechnung
+SEM_GetDiagnostics($instanceID);                   // Diagnose JSON
+SEM_Discover($instanceID);                         // Quellenvorschläge JSON
+SEM_AdoptSuggestions($instanceID);                 // NUR auf ausdrücklichen Aufruf: leere Standardfelder füllen
+```
+
+Der Getter ist **read-only** und liefert `schemaVersion=1` gemäß `docs/forecast-v1.schema.json`. `isExample=false`. `generatedAt`, `forecastId` und `validUntil` ändern sich nur bei neuem Snapshot. Abgelaufene Snapshots werden als `unavailable` mit leeren `slots` ausgegeben. Bei fehlenden Messwerten werden `null`/`unavailable` statt erfundener positiver Leistungsbudgets geliefert. Beim Slot gilt die tatsächliche Dauer in Sekunden; 25 Datensätze können zusammen 24 Stunden abdecken.
+
+### Grenzen von 0.1
+
+- Keine grafische Energiefluss-Visualisierung, keine Verbraucherempfehlungen und keine lernende Wärmepumpensteuerung; folgen in weiteren Versionen.
+- Noch **keine** vollständige automatisierte Datenübernahme aus SmartCharge (die Referenzinstanz wird entdeckt, aber das Dashboard nicht für die Prognose ausgelesen). Dadurch keine Aufrufschleife.
+- Keine Prognose anderer gleichzeitig geplanter flexibler Verbraucher (`otherFlexibleW=0` bedeutet hier: Noch keine vom Energiemanager eingeplanten Lasten; es darf kein exklusives Budget für mehrere Regler daraus abgeleitet werden).
+- Energieprofile nur für **Leistungsvariablen**. Zählerstände mit kWh dürfen nicht als Hausleistung verwendet werden.
+- Unbekannte PVWetter-Feldnamen und spezielle Messpunkt-Abgrenzungen brauchen nach der ersten Diagnose einen Adapter. Die Quellen dürfen sich in ihren jeweiligen GitHub-Repositories weiterentwickeln.
+- `budgetKind=advisory`, keine Garantien, keine Strompreis-/Netzoptimierung, keine Schreibzugriffe auf Wallbox, Akku oder Wärmepumpe.
+
+## Test
+
+```sh
+php -l EnergyManager/module.php
+php -d zend.assertions=1 -d assert.exception=1 tests/smoke.php
+```
+
+Der Mocktest prüft 24h-Slots, partielle Stunde, Bilanz, Caching, unbekannte Verbraucherkennung und fehlende Speicherkonfiguration. Zusätzlich ist die Mock-Ausgabe gegen das JSON-Schema v1 geprüft worden. Integrationstest auf Symcon mit echten PVWetter-/SmartCharge-Variablen steht aus.

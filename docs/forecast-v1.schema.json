@@ -1,0 +1,506 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:symcon-energy-manager:forecast:v1",
+  "title": "Symcon EnergyManager – Verbraucherbezogene Stundenprognose v1",
+  "description": "Vorgesehener Schnittstellenvertrag, noch keine implementierte Symcon-Funktion. Zusätzliche Felder sind zulässig. Zeitordnung und Rechengleichungen zusätzlich semantisch prüfen.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion",
+    "producer",
+    "forecastId",
+    "generatedAt",
+    "validUntil",
+    "timezone",
+    "consumerId",
+    "status",
+    "budgetKind",
+    "houseScope",
+    "storagePolicy",
+    "isExample",
+    "horizonStart",
+    "horizonEnd",
+    "issues",
+    "slots"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1,
+      "description": "Hauptversion des Datenvertrags; unabhängig von der Modulversion."
+    },
+    "producer": {
+      "const": "SymconEnergyManager"
+    },
+    "forecastId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "description": "Identität der vorbereiteten Berechnung. Nur bei unavailable darf sie unbekannt sein."
+    },
+    "generatedAt": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "description": "Zeitpunkt der tatsächlichen Berechnung, nicht des Abrufs. null nur bei unavailable."
+    },
+    "validUntil": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "description": "Exklusive Gültigkeitsgrenze des Snapshots. null nur bei unavailable."
+    },
+    "timezone": {
+      "type": "string",
+      "minLength": 1,
+      "description": "IANA-Zeitzone der Anlage; Unixzeitstempel bleiben maßgeblich."
+    },
+    "consumerId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Im Energiemanager registrierte Verbraucherkennung; keine automatische Reservierung."
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "partial",
+        "unavailable"
+      ]
+    },
+    "budgetKind": {
+      "const": "advisory"
+    },
+    "houseScope": {
+      "const": "excluding_managed_flexible_and_storage"
+    },
+    "storagePolicy": {
+      "const": "pv_charge_priority_no_flex_discharge"
+    },
+    "isExample": {
+      "type": "boolean",
+      "description": "true nur bei Beispieldaten. Reale Verbraucher müssen diese ablehnen."
+    },
+    "horizonStart": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "description": "Inklusiver Beginn des Prognosehorizonts. null nur bei unavailable."
+    },
+    "horizonEnd": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "description": "Exklusives Ende des Prognosehorizonts. null nur bei unavailable."
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "slots": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/slot"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "description": "Optionale Erläuterung der Eingangsqualität; keine Freigabe zum Umgehen ungültiger Slots.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "role",
+          "updatedAt",
+          "status"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "updatedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "degraded",
+              "unavailable"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "slot": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "startTs",
+        "endTs",
+        "pvW",
+        "houseW",
+        "storageChargeW",
+        "otherFlexibleW",
+        "safetyMarginW",
+        "storageNeedWh",
+        "availableFlexibleW",
+        "availableFlexibleWh",
+        "valid",
+        "quality",
+        "issues"
+      ],
+      "properties": {
+        "startTs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Inklusiver Intervallbeginn, Unixsekunden."
+        },
+        "endTs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Exklusives Intervallende, Unixsekunden."
+        },
+        "pvW": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Prognostizierte mittlere PV-Erzeugung auf gemeinsamer AC-Bilanzbasis."
+        },
+        "houseW": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Erwarteter Haushalt ohne separat verwaltete flexible Verbraucher und Speicherladung."
+        },
+        "storageChargeW": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Aus PV für stationäre Speicher eingeplante mittlere Ladeleistung."
+        },
+        "storageNeedWh": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Verbleibender AC-seitiger Ladeenergiebedarf zu den Speicherzielen am Intervallanfang; reine Zusatzinformation."
+        },
+        "otherFlexibleW": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Bereits eingeplante mittlere Leistung anderer flexibler Verbraucher, ohne den angefragten Verbraucher."
+        },
+        "safetyMarginW": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Einmaliger Prognosepuffer als mittlere Leistung; keine elektrische Schutzfunktion."
+        },
+        "availableFlexibleW": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "max(0, pvW-houseW-storageChargeW-otherFlexibleW-safetyMarginW); beratendes mittleres Planungsbudget."
+        },
+        "availableFlexibleWh": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "availableFlexibleW * (endTs-startTs) / 3600, auf 0.001 Wh gerundet."
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "quality": {
+          "enum": [
+            "estimated",
+            "degraded",
+            "unavailable"
+          ]
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "valid": {
+                "const": true
+              }
+            },
+            "required": [
+              "valid"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pvW": {
+                "type": "number",
+                "minimum": 0
+              },
+              "houseW": {
+                "type": "number",
+                "minimum": 0
+              },
+              "storageChargeW": {
+                "type": "number",
+                "minimum": 0
+              },
+              "otherFlexibleW": {
+                "type": "number",
+                "minimum": 0
+              },
+              "safetyMarginW": {
+                "type": "number",
+                "minimum": 0
+              },
+              "availableFlexibleW": {
+                "type": "number",
+                "minimum": 0
+              },
+              "availableFlexibleWh": {
+                "type": "number",
+                "minimum": 0
+              },
+              "quality": {
+                "enum": [
+                  "estimated",
+                  "degraded"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "availableFlexibleW": {
+                "type": "null"
+              },
+              "availableFlexibleWh": {
+                "type": "null"
+              },
+              "quality": {
+                "const": "unavailable"
+              },
+              "issues": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "ok",
+              "partial"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "forecastId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "generatedAt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "validUntil": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "horizonStart": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "horizonEnd": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "slots": {
+            "minItems": 1,
+            "items": {
+              "properties": {
+                "valid": {
+                  "const": true
+                },
+                "quality": {
+                  "const": "estimated"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "partial"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "slots": {
+            "minItems": 1,
+            "contains": {
+              "properties": {
+                "valid": {
+                  "const": true
+                }
+              },
+              "required": [
+                "valid"
+              ]
+            },
+            "allOf": [
+              {
+                "contains": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "valid": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "valid"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "quality": {
+                          "const": "degraded"
+                        }
+                      },
+                      "required": [
+                        "quality"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unavailable"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "slots": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}
