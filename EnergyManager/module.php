@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.1.1 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.1.3 for IP-Symcon 9.1.
  * Read-only planning module. No RequestAction / SetValue of foreign variables.
  */
 class EnergyManager extends IPSModuleStrict
@@ -33,6 +33,12 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyFloat('PvPowerScale', 1.0);
         $this->RegisterPropertyInteger('HeatingPowerW', 2000);
         $this->RegisterPropertyFloat('HotWaterTargetC', 50.0);
+        // KNX raw temperatures in this installation are 10x the actual degrees C.
+        // Configurable per variable for installations already supplying degrees C.
+        $this->RegisterPropertyFloat('HotWaterTemperatureScale', 0.1);
+        $this->RegisterPropertyFloat('HotWaterTargetScale', 0.1);
+        $this->RegisterPropertyFloat('FlowTemperatureScale', 0.1);
+        $this->RegisterPropertyFloat('ReturnTemperatureScale', 0.1);
         $this->RegisterPropertyInteger('HistoryDays', 21);
         $this->RegisterPropertyInteger('FallbackHouseW', -1);
         $this->RegisterPropertyInteger('SafetyMarginW', 300);
@@ -59,48 +65,74 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'Version 0.1: Nur lesende Prognose und Diagnose; keine Steuerung.'],
-            ['type' => 'ExpansionPanel', 'caption' => 'Vorhandene Module', 'items' => [
-                ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter-Instanz'],
-                ['type' => 'SelectInstance', 'name' => 'SmartChargeInstance', 'caption' => 'SmartCharge-Instanz (nur Referenz)']
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.1.3 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
+                ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
+                ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
+                ['type' => 'SelectInstance', 'name' => 'SmartChargeInstance', 'caption' => 'SmartCharge: Instanz der Luna-Ladesteuerung (optional)']
             ]],
-            ['type' => 'ExpansionPanel', 'caption' => 'Mess- und Prognosevariablen', 'items' => [
-                ['type' => 'SelectVariable', 'name' => 'PVForecastVariable', 'caption' => 'PVWetter: DWD_PV_LEISTUNG_24H_JSON', 'validVariableTypes' => [3]],
-                ['type' => 'SelectVariable', 'name' => 'PVValidVariable', 'caption' => 'PVWetter: DWD_PV_LEISTUNG_24H_VALID', 'validVariableTypes' => [0]],
-                ['type' => 'SelectVariable', 'name' => 'HousePowerVariable', 'caption' => 'Hausverbrauch (W)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'OutsideTemperatureVariable', 'caption' => 'Außentemperatur (°C)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'WeatherForecastVariable', 'caption' => 'Wetter-Stundenwerte (JSON, optional)', 'validVariableTypes' => [3]],
-                ['type' => 'SelectVariable', 'name' => 'HotWaterTemperatureVariable', 'caption' => 'Warmwassertemperatur (°C)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'HotWaterTargetVariable', 'caption' => 'Warmwasser-Solltemperatur (°C)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'FlowTemperatureVariable', 'caption' => 'Heizungs-Vorlauftemperatur (°C)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'ReturnTemperatureVariable', 'caption' => 'Heizungs-Rücklauftemperatur (°C)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'HeatPumpRunVariable', 'caption' => 'Verdichter läuft (Boolean)', 'validVariableTypes' => [0]],
-                ['type' => 'SelectVariable', 'name' => 'BatterySocVariable', 'caption' => 'Hausspeicher SoC (%)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'BatteryPowerVariable', 'caption' => 'Hausspeicher Leistung (nur Diagnose)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'GridPowerVariable', 'caption' => 'Netzleistung (nur Diagnose)', 'validVariableTypes' => [1, 2]],
-                ['type' => 'SelectVariable', 'name' => 'WallboxPowerVariable', 'caption' => 'Wallbox Leistung (nur Diagnose)', 'validVariableTypes' => [1, 2]]
+            ['type' => 'ExpansionPanel', 'caption' => '2. PV-Erzeugung und Wetter', 'items' => [
+                ['type' => 'Label', 'caption' => 'Die PV-Prognose ist eine STRING-Variable mit Stunden-JSON, NICHT die aktuelle Wechselrichterleistung. Für deine Anlage: "PV Leistungsprognose 24 Stunden JSON" unter DWD Wetter und PV.'],
+                ['type' => 'SelectVariable', 'name' => 'PVForecastVariable', 'caption' => 'PVWetter: Stundenprognose als JSON (Pflicht)', 'validVariableTypes' => [3]],
+                ['type' => 'Label', 'caption' => 'Die Freigabevariable ist BOOLEAN (true/false) und gehört zur gleichen PVWetter-Instanz. Keine Ist-Tagesertrag- oder Validitätsvariable anderer Ausgaben auswählen.'],
+                ['type' => 'SelectVariable', 'name' => 'PVValidVariable', 'caption' => 'PVWetter: DWD_PV_LEISTUNG_24H_VALID (Pflicht)', 'validVariableTypes' => [0]],
+                ['type' => 'Label', 'caption' => 'Aktuelle Außentemperatur: echter Messwert in °C (bei dir: Sammler\KNX\Skripte\Heizung\Temperatur Steuerung). Für wetterabhängiges Lernen nach Möglichkeit Archivierung einschalten.'],
+                ['type' => 'SelectVariable', 'name' => 'OutsideTemperatureVariable', 'caption' => 'Aktuelle Außentemperatur, Messvariable (optional)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'Label', 'caption' => 'Wetter-Stundenwerte: nur eine STRING-Variable mit stündlicher Wetterprognose (z. B. Außentemperatur je Stunde) auswählen, NICHT PV-Leistungs-JSON oder SmartCharge-JSON. In 0.1 ist nicht jedes PVWetter-JSON-Format lesbar; 0 erkannte Wetterslots ist noch kein Konfigurationsfehler.'],
+                ['type' => 'SelectVariable', 'name' => 'WeatherForecastVariable', 'caption' => 'Wetterprognose als Stunden-JSON (optional)', 'validVariableTypes' => [3]],
+                ['type' => 'NumberSpinner', 'name' => 'PvPowerScale', 'caption' => 'PV-Prognose in W umrechnen: normal 1,0', 'digits' => 3],
+                ['type' => 'Label', 'caption' => 'PV-Prognose hat bereits forecast_power_w in Watt: Faktor 1. Nur ändern, wenn die Quelle tatsächlich eine andere Einheit verwendet.']
             ]],
-            ['type' => 'ExpansionPanel', 'caption' => 'Prognose und Speicher', 'items' => [
-                ['type' => 'NumberSpinner', 'name' => 'PvPowerScale', 'caption' => 'PV-JSON Leistungsfaktor (normal: 1)', 'digits' => 3],
-                ['type' => 'Select', 'name' => 'HouseMeasurementMode', 'caption' => 'Messpunkt-Abgrenzung Hausverbrauch (Pflicht)', 'options' => [
-                    ['caption' => 'Ungeprüft (kein Budget)', 'value' => 0],
-                    ['caption' => 'Hauswert enthält KEINE Wallbox / andere flexible Lasten / Speicherladung', 'value' => 1],
-                    ['caption' => 'Hauswert enthält Wallbox (aber KEINE Speicherladung): Wallboxmessung aus Archiv abziehen', 'value' => 2]
+            ['type' => 'ExpansionPanel', 'caption' => '3. Elektrische Hausleistung und Messpunkt', 'items' => [
+                ['type' => 'Label', 'caption' => 'Gesucht ist die AKTUELLE ELEKTRISCHE LEISTUNG aller Hausverbraucher (W oder kW), keine Energie in kWh. NICHT "Kostal Leistung Gesamt" wählen, falls dies die PV-Erzeugung ist. NICHT die Netzbezugsleistung als Hausverbrauch wählen. Für die lernende Prognose muss dieser Leistungswert archiviert sein.'],
+                ['type' => 'SelectVariable', 'name' => 'HousePowerVariable', 'caption' => 'Gemessene Hausverbrauchsleistung, W oder kW (Pflicht)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'NumberSpinner', 'name' => 'HousePowerScale', 'caption' => 'Hausleistung umrechnen: W = 1, kW = 1000', 'digits' => 3],
+                ['type' => 'Label', 'caption' => 'Die Messpunkt-Abgrenzung entscheidet, welche Lasten aus historischen Hauswerten herausgerechnet werden dürfen. Ungeprüft bedeutet aus Sicherheitsgründen KEIN freigegebenes PV-Budget. Modus 2 nur wählen, wenn die WALLBOX-LEISTUNG zusätzlich separat ARCHIVIERT wird und der Hauswert keine Speicherladung enthält.'],
+                ['type' => 'Select', 'name' => 'HouseMeasurementMode', 'caption' => 'Welche Verbraucher enthält die Hausleistung? (Pflicht)', 'options' => [
+                    ['caption' => 'Noch ungeprüft – kein freies Budget ausgeben', 'value' => 0],
+                    ['caption' => 'Hauswert OHNE Wallbox, andere flexible Lasten und Akkuladung', 'value' => 1],
+                    ['caption' => 'Hauswert MIT Wallbox, OHNE Akkuladung; Wallbox archiviert', 'value' => 2]
                 ]],
-                ['type' => 'CheckBox', 'name' => 'NoStationaryStorage', 'caption' => 'Bestätigt: KEIN stationärer Batteriespeicher vorhanden'],
-                ['type' => 'NumberSpinner', 'name' => 'HousePowerScale', 'caption' => 'Hausleistung zu W (kW: 1000)', 'digits' => 3],
-                ['type' => 'NumberSpinner', 'name' => 'HistoryDays', 'caption' => 'Archivtage (Stundenaggregate)', 'minimum' => 2, 'maximum' => 90],
-                ['type' => 'NumberSpinner', 'name' => 'FallbackHouseW', 'caption' => 'Haus-Grundlast ohne Archiv (W; -1 = aus)', 'minimum' => -1],
-                ['type' => 'NumberSpinner', 'name' => 'HeatingPowerW', 'caption' => 'Geschätzte Wärmepumpe bei Lauf (W)', 'minimum' => 0],
-                ['type' => 'NumberSpinner', 'name' => 'HotWaterTargetC', 'caption' => 'WW-Sollwert Ersatz (°C)', 'digits' => 1],
-                ['type' => 'NumberSpinner', 'name' => 'SafetyMarginW', 'caption' => 'Planungspuffer (W)', 'minimum' => 0],
-                ['type' => 'CheckBox', 'name' => 'BatteryPlanningEnabled', 'caption' => 'Geschätzte PV-Prioritätsladung für Speicher aktivieren'],
-                ['type' => 'NumberSpinner', 'name' => 'BatteryCapacityKWh', 'caption' => 'Nutzbare Speichergröße (kWh)', 'digits' => 2, 'minimum' => 0],
-                ['type' => 'NumberSpinner', 'name' => 'BatteryTargetSoc', 'caption' => 'Speicher-Soll (%)', 'digits' => 1, 'minimum' => 0, 'maximum' => 100],
-                ['type' => 'NumberSpinner', 'name' => 'BatteryMaxChargeW', 'caption' => 'Geschätzte maximale Ladeleistung (W)', 'minimum' => 0],
-                ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Neuberechnung (Minuten)', 'minimum' => 5, 'maximum' => 60],
-                ['type' => 'NumberSpinner', 'name' => 'ForecastHours', 'caption' => 'Prognosezeitraum (Stunden)', 'minimum' => 1, 'maximum' => 24],
-                ['type' => 'ValidationTextBox', 'name' => 'AllowedConsumers', 'caption' => 'Registrierte Verbraucherkennungen (Komma-getrennt)']
+                ['type' => 'NumberSpinner', 'name' => 'HistoryDays', 'caption' => 'Hausverbrauch aus den letzten ... Archivtagen lernen', 'minimum' => 2, 'maximum' => 90],
+                ['type' => 'NumberSpinner', 'name' => 'FallbackHouseW', 'caption' => 'Ersatz-Grundlast nur ohne Archiv (W; -1 = gesperrt)', 'minimum' => -1],
+                ['type' => 'Label', 'caption' => 'Die folgenden Werte dienen in v0.1 NUR der Diagnose. Netzleistung: Vorzeichen kann Bezug oder Einspeisung bedeuten. Wallboxleistung: aktuelle echte Ladeleistung, nicht Sollstrom in Ampere oder Ladeenergie in kWh. Für Messpunkt-Modus 2 muss die Wallboxleistung archiviert sein.'],
+                ['type' => 'SelectVariable', 'name' => 'GridPowerVariable', 'caption' => 'Aktuelle Netzleistung, Bezug/Einspeisung (Diagnose)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'WallboxPowerVariable', 'caption' => 'Aktuelle Wallbox-Leistung in W (bei Modus 2 auch Archiv)', 'validVariableTypes' => [1, 2]]
+            ]],
+            ['type' => 'ExpansionPanel', 'caption' => '4. Wärmepumpe, Warmwasser und Heizkreis', 'items' => [
+                ['type' => 'Label', 'caption' => 'Bei dir bereitet EINE Wärmepumpe Heizung und Warmwasser. Die elektrische Aufnahme liegt geschätzt bei 2000 W; sie wird NICHT pauschal zur bereits gemessenen Hausleistung addiert. Temperaturvariablen helfen derzeit bei der Prognosegewichtung.'],
+                ['type' => 'SelectVariable', 'name' => 'HotWaterTemperatureVariable', 'caption' => 'Warmwasser-IST: KNX > Wärmepumpe > WW Ist', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'HotWaterTargetVariable', 'caption' => 'Warmwasser-SOLL: KNX > Wärmepumpe > WW Soll', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'FlowTemperatureVariable', 'caption' => 'Vorlauf-IST: KNX > Wärmepumpe > HK1 Vorlauf Ist', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'ReturnTemperatureVariable', 'caption' => 'Rücklauf-IST: KNX > Wärmepumpe > HK1 Rücklauf Ist', 'validVariableTypes' => [1, 2]],
+                ['type' => 'Label', 'caption' => 'Optional: BOOLEAN-Variable, die wirklich anzeigt, ob der VERDICHTER gerade läuft. Keine Freigabe-, Betriebsarten- oder Heizungs-Ein/Aus-Variable verwenden, falls diese etwas anderes bedeutet.'],
+                ['type' => 'SelectVariable', 'name' => 'HeatPumpRunVariable', 'caption' => 'Verdichter läuft: true/false (optional)', 'validVariableTypes' => [0]],
+                ['type' => 'NumberSpinner', 'name' => 'HeatingPowerW', 'caption' => 'Elektrische WP-Leistung bei Lauf (geschätzt: 2000 W)', 'minimum' => 0],
+                ['type' => 'NumberSpinner', 'name' => 'HotWaterTargetC', 'caption' => 'Ersatz-WW-Sollwert, falls keine Sollwertvariable (°C)', 'digits' => 1],
+                ['type' => 'Label', 'caption' => 'KNX-Skalierung DEINER bisher gemessenen Rohwerte: WW Ist 428,8 -> 42,88 °C; WW Soll 469,76 -> 46,976 °C; Vorlauf 437,76 -> 43,776 °C; Rücklauf 412,8 -> 41,28 °C. Darum je Faktor 0,1. Zeigt eine Variable bereits echte °C, Faktor auf 1 ändern.'],
+                ['type' => 'NumberSpinner', 'name' => 'HotWaterTemperatureScale', 'caption' => 'Umrechnung Warmwasser IST: Rohwert x Faktor', 'digits' => 3],
+                ['type' => 'NumberSpinner', 'name' => 'HotWaterTargetScale', 'caption' => 'Umrechnung Warmwasser SOLL: Rohwert x Faktor', 'digits' => 3],
+                ['type' => 'NumberSpinner', 'name' => 'FlowTemperatureScale', 'caption' => 'Umrechnung Vorlauf: Rohwert x Faktor', 'digits' => 3],
+                ['type' => 'NumberSpinner', 'name' => 'ReturnTemperatureScale', 'caption' => 'Umrechnung Rücklauf: Rohwert x Faktor', 'digits' => 3],
+                ['type' => 'Label', 'caption' => 'Für ein lernendes thermisches Profil die Archivierung von Außentemperatur, WW-Ist und Vorlauf aktivieren. Fehlende Historie ist kein Fehler beim ersten Start.']
+            ]],
+            ['type' => 'ExpansionPanel', 'caption' => '5. Stationärer Batteriespeicher (BYD)', 'items' => [
+                ['type' => 'Label', 'caption' => 'Da ein BYD-Akku vorhanden ist, die Option "KEIN Speicher" NICHT markieren. Der Ladestand ist eine Zahl in PROZENT (z. B. 14), keine Kapazität in kWh. Lade-/Entladeleistung ist in dieser Version nur Diagnose.'],
+                ['type' => 'SelectVariable', 'name' => 'BatterySocVariable', 'caption' => 'BYD Ladezustand Batterie (SoC, 0 bis 100 %)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'BatteryPowerVariable', 'caption' => 'BYD Leistung Akku in W (nur Diagnose)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'CheckBox', 'name' => 'NoStationaryStorage', 'caption' => 'NUR bei Anlagen OHNE stationären Akku bestätigen'],
+                ['type' => 'CheckBox', 'name' => 'BatteryPlanningEnabled', 'caption' => 'PV-Prioritätsladung des vorhandenen Akkus in Prognose einplanen'],
+                ['type' => 'NumberSpinner', 'name' => 'BatteryCapacityKWh', 'caption' => 'NUTZBARE BYD-Akkukapazität in kWh (nicht Ladezustand!)', 'digits' => 2, 'minimum' => 0],
+                ['type' => 'NumberSpinner', 'name' => 'BatteryTargetSoc', 'caption' => 'Gewünschter Akku-Ladestand durch PV in %', 'digits' => 1, 'minimum' => 0, 'maximum' => 100],
+                ['type' => 'NumberSpinner', 'name' => 'BatteryMaxChargeW', 'caption' => 'Maximale erlaubte Akku-Ladeleistung in W (nicht kW)', 'minimum' => 0],
+                ['type' => 'Label', 'caption' => 'Kapazität und Ladeleistung nach realen Gerätewerten eintragen. Bis die Speicherplanung plausibel eingerichtet ist, gibt es aus Sicherheitsgründen kein freigegebenes Flex-Budget. Modell ist vereinfacht; kein verbindlicher Speicherladefahrplan.']
+            ]],
+            ['type' => 'ExpansionPanel', 'caption' => '6. Prognose, Sicherheit und SmartCharge', 'items' => [
+                ['type' => 'NumberSpinner', 'name' => 'SafetyMarginW', 'caption' => 'Zusätzliche Sicherheitsreserve von der PV-Leistung (W)', 'minimum' => 0],
+                ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Automatisch neu berechnen alle ... Minuten', 'minimum' => 5, 'maximum' => 60],
+                ['type' => 'NumberSpinner', 'name' => 'ForecastHours', 'caption' => 'Prognosehorizont in Stunden (maximal 24)', 'minimum' => 1, 'maximum' => 24],
+                ['type' => 'Label', 'caption' => 'SmartCharge fragt mit einer Verbraucherkennung an; Standard ist "smartcharge-main". Weitere IDs bei Bedarf mit Komma trennen. Das Modul schaltet selbst keine Wallbox.'],
+                ['type' => 'ValidationTextBox', 'name' => 'AllowedConsumers', 'caption' => 'Erlaubte Verbraucher-IDs, z. B. smartcharge-main']
             ]]
         ];
         $actions = [
@@ -208,6 +240,9 @@ class EnergyManager extends IPSModuleStrict
             $pvUpdate = (int) (IPS_GetVariable($pvID)['VariableUpdated'] ?? 0);
             if ($pvUpdate <= 0 || $now - $pvUpdate > 7200) { $issues[] = 'pv_source_stale'; }
         }
+        if (is_array($pv) && array_key_exists('valid_for_automation', $pv) && $pv['valid_for_automation'] !== true) {
+            $issues[] = 'pv_forecast_not_approved_for_automation';
+        }
         $pvSlots = is_array($pv) ? $this->extractPvSlots($pv) : [];
         if ($pvSlots === []) {
             $issues[] = 'pv_forecast_missing_or_unrecognized';
@@ -244,11 +279,11 @@ class EnergyManager extends IPSModuleStrict
             $weatherSlots = $this->extractWeatherSlots($pv);
         }
         $outdoorHistory = $this->temperatureHourlyHistory($this->ReadPropertyInteger('OutsideTemperatureVariable'), $now);
-        $hotWaterHistory = $this->temperatureHourlyHistory($this->ReadPropertyInteger('HotWaterTemperatureVariable'), $now);
-        $flowHistory = $this->temperatureHourlyHistory($this->ReadPropertyInteger('FlowTemperatureVariable'), $now);
+        $hotWaterHistory = $this->temperatureHourlyHistory($this->ReadPropertyInteger('HotWaterTemperatureVariable'), $now, $this->ReadPropertyFloat('HotWaterTemperatureScale'));
+        $flowHistory = $this->temperatureHourlyHistory($this->ReadPropertyInteger('FlowTemperatureVariable'), $now, $this->ReadPropertyFloat('FlowTemperatureScale'));
         $outsideNow = $this->numberValue($this->ReadPropertyInteger('OutsideTemperatureVariable'));
-        $hotWaterNow = $this->numberValue($this->ReadPropertyInteger('HotWaterTemperatureVariable'));
-        $hotWaterTarget = $this->numberValue($this->ReadPropertyInteger('HotWaterTargetVariable')) ?? $this->ReadPropertyFloat('HotWaterTargetC');
+        $hotWaterNow = $this->numberValue($this->ReadPropertyInteger('HotWaterTemperatureVariable'), $this->ReadPropertyFloat('HotWaterTemperatureScale'));
+        $hotWaterTarget = $this->numberValue($this->ReadPropertyInteger('HotWaterTargetVariable'), $this->ReadPropertyFloat('HotWaterTargetScale')) ?? $this->ReadPropertyFloat('HotWaterTargetC');
         $heatPumpRunning = $this->booleanValue($this->ReadPropertyInteger('HeatPumpRunVariable'));
         $batterySoc = $this->numberValue($this->ReadPropertyInteger('BatterySocVariable'));
         $storageEnabled = $this->ReadPropertyBoolean('BatteryPlanningEnabled');
@@ -280,7 +315,7 @@ class EnergyManager extends IPSModuleStrict
             }
             $intervalIssues = [];
             $pvW = $this->lookupPower($pvSlots, $start, $end);
-            if ($pvW === null || in_array('pv_forecast_invalid', $issues, true) || in_array('pv_source_stale', $issues, true)) {
+            if ($pvW === null || in_array('pv_forecast_invalid', $issues, true) || in_array('pv_forecast_not_approved_for_automation', $issues, true) || in_array('pv_source_stale', $issues, true)) {
                 $intervalIssues[] = 'pv_interval_missing';
                 $pvW = null;
             }
@@ -316,7 +351,7 @@ class EnergyManager extends IPSModuleStrict
                 $storageNeedWh = max(0, $storageNeedWh - $storageW * $seconds / 3600.0);
             }
             $valid = $pvW !== null && $houseW !== null && !in_array('pv_forecast_invalid', $issues, true)
-                && $houseMode > 0 && !in_array('wallbox_separation_missing', $issues, true) && !in_array('pv_source_stale', $issues, true)
+                && !in_array('pv_forecast_not_approved_for_automation', $issues, true) && $houseMode > 0 && !in_array('wallbox_separation_missing', $issues, true) && !in_array('pv_source_stale', $issues, true)
                 && !($storageEnabled && !$storageConfigured) && !($storageEnabled && $noStorage)
                 && ($storageConfigured || $noStorage) && !$storageUnknownAfterGap;
             if ($valid) {
@@ -372,8 +407,8 @@ class EnergyManager extends IPSModuleStrict
             'heatPumpRunning' => $heatPumpRunning, 'heatPumpAssumedW' => $this->ReadPropertyInteger('HeatingPowerW'),
             'note' => 'Archivstunden werden optional nach Wetter-/WW-/Vorlauftemperatur gewichtet; WP mit ca. 2000 W nur diagnostisch. Kein doppelter Wärmepumpenaufschlag.',
             'weatherTrainingSamples' => count($outdoorHistory), 'hotWaterTrainingSamples' => count($hotWaterHistory), 'flowTrainingSamples' => count($flowHistory),
-            'flowC' => $this->numberValue($this->ReadPropertyInteger('FlowTemperatureVariable')),
-            'returnC' => $this->numberValue($this->ReadPropertyInteger('ReturnTemperatureVariable')),
+            'flowC' => $this->numberValue($this->ReadPropertyInteger('FlowTemperatureVariable'), $this->ReadPropertyFloat('FlowTemperatureScale')),
+            'returnC' => $this->numberValue($this->ReadPropertyInteger('ReturnTemperatureVariable'), $this->ReadPropertyFloat('ReturnTemperatureScale')),
             'batterySoc' => $batterySoc, 'batteryPlanningEnabled' => $storageEnabled, 'noStationaryStorageConfirmed' => $noStorage,
             'gridW' => $this->numberValue($this->ReadPropertyInteger('GridPowerVariable')),
             'wallboxW' => $this->numberValue($this->ReadPropertyInteger('WallboxPowerVariable')),
@@ -413,7 +448,7 @@ class EnergyManager extends IPSModuleStrict
         return $out;
     }
 
-    private function temperatureHourlyHistory(int $varId, int $now): array
+    private function temperatureHourlyHistory(int $varId, int $now, float $scale = 1.0): array
     {
         if (!$this->isVariable($varId)) { return []; }
         $archiveId = $this->archiveId();
@@ -428,7 +463,7 @@ class EnergyManager extends IPSModuleStrict
             $ts = (int) ($record['TimeStamp'] ?? 0);
             $value = $record['Avg'] ?? null;
             if ($ts > 0 && is_numeric($value) && is_finite((float) $value)) {
-                $out[$ts] = (float) $value;
+                $out[$ts] = (float) $value * $scale;
             }
         }
         return $out;
@@ -461,7 +496,7 @@ class EnergyManager extends IPSModuleStrict
             }
             // Flow is a model feature when archived; it does not create a fictitious 2000W load.
             if ($flowHistory !== [] && isset($flowHistory[$t])) {
-                $nowFlow = $this->numberValue($this->ReadPropertyInteger('FlowTemperatureVariable'));
+                $nowFlow = $this->numberValue($this->ReadPropertyInteger('FlowTemperatureVariable'), $this->ReadPropertyFloat('FlowTemperatureScale'));
                 if ($nowFlow !== null && $ts <= time() + 3600) {
                     $weight *= max(0.3, exp(-abs($flowHistory[$t] - $nowFlow) / 9.0));
                 }
@@ -494,12 +529,12 @@ class EnergyManager extends IPSModuleStrict
         $list = $this->findSlotList($data);
         $out = [];
         foreach ($list as $entry) {
-            if (!is_array($entry)) { continue; }
+            if (!is_array($entry) || (array_key_exists('valid', $entry) && $entry['valid'] !== true)) { continue; }
             [$start, $end] = $this->slotTime($entry);
             if ($start <= 0 || $end <= $start) { continue; }
-            $power = $this->firstNumber($entry, ['pvW', 'powerW', 'meanW', 'averageW', 'forecastW', 'power_w', 'pvPowerW', 'leistungW', 'valueW']);
+            $power = $this->firstNumber($entry, ['forecast_power_w', 'pvW', 'powerW', 'meanW', 'averageW', 'forecastW', 'power_w', 'pvPowerW', 'leistungW', 'valueW']);
             if ($power === null) {
-                $energy = $this->firstNumber($entry, ['energyWh', 'yieldWh', 'ertragWh']);
+                $energy = $this->firstNumber($entry, ['forecast_energy_wh_full_hour', 'energyWh', 'yieldWh', 'ertragWh']);
                 if ($energy !== null) { $power = $energy * 3600 / ($end - $start); }
             }
             if ($power === null) {
@@ -546,8 +581,8 @@ class EnergyManager extends IPSModuleStrict
 
     private function slotTime(array $item): array
     {
-        $start = $this->firstTime($item, ['startTs', 'start', 'from', 'startTime', 'time', 'timestamp', 'ts', 'validFrom']);
-        $end = $this->firstTime($item, ['endTs', 'end', 'to', 'endTime', 'validUntil']);
+        $start = $this->firstTime($item, ['start_ts', 'startTs', 'start', 'from', 'startTime', 'time', 'timestamp', 'ts', 'validFrom']);
+        $end = $this->firstTime($item, ['end_ts', 'endTs', 'end', 'to', 'endTime', 'validUntil']);
         if ($end <= 0 && $start > 0) { $end = $start + 3600; }
         return [$start, $end];
     }

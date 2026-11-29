@@ -1,3 +1,11 @@
+# Version 0.1.3 – ausführliche Instanzkonfiguration
+
+Alle Auswahlfelder wurden in sechs thematische Bereiche gegliedert und um konkrete Hinweise erweitert.
+
+**Unveränderte Prognoselogik gegenüber Version 0.1.2.** Einstellungen und Objekt-Identifikatoren sind unverändert, vorhandene Zuordnungen bleiben erhalten.
+
+Wichtige Zuordnung: PV-Prognose = DWD Stunden-JSON; PV-Valid = zugehöriges Boolean; Hausverbrauch = echte Leistungsvariable in W (nicht PV oder Netzbezug); Batterie = BYD SoC und reale Kapazität/Ladeleistung; KNX-Warmwasser-/Vorlauf-/Rücklauf-Rohwerte hier jeweils mit Faktor 0,1.
+
 > **Version 0.1.1:** Fehlerbehebung für IPSModuleStrict: Statusvariablen werden ausschließlich über `$this->SetValue(Ident, Wert)` gesetzt. Die Diagnose zeigt zusätzlich die Struktur-Schlüssel der PV-JSON-Daten an.
 
 # Symcon EnergyManager – Version 0.1.0 (Entwicklungsstand)
@@ -63,3 +71,11 @@ php -d zend.assertions=1 -d assert.exception=1 tests/smoke.php
 ```
 
 Der Mocktest prüft 24h-Slots, partielle Stunde, Bilanz, Caching, unbekannte Verbraucherkennung und fehlende Speicherkonfiguration. Zusätzlich ist die Mock-Ausgabe gegen das JSON-Schema v1 geprüft worden. Integrationstest auf Symcon mit echten PVWetter-/SmartCharge-Variablen steht aus.
+
+
+### Version 0.1.2 – PVWetter/KNX-Korrektur
+- PVWetter-Stundenexport (`hours`, `start_ts`, `end_ts`, `forecast_power_w`) wird gelesen.
+- Ungültige Stunden (`valid=false`) werden nicht als Ertrag eingerechnet; `valid_for_automation=false` sperrt verfügbare Budgets.
+- KNX-Temperaturen besitzen getrennte, editierbare Skalierungsfaktoren (Vorgabe 0.1 für WW/Vorlauf/Rücklauf). Bei Datenquellen direkt in °C auf 1.0 ändern.
+- Die vorausschauende Budget-Freigabe bleibt bei nicht geplanter Hausbatterie gesperrt; Kapazität und Ladeleistung müssen konfiguriert werden.
+- `parsedWeatherSlots=0` ist weiterhin möglich, wenn das Wetter-JSON kein unterstütztes flaches Stundenformat hat; dann wird die Außentemperatur als schwächerer Ersatz verwendet.
