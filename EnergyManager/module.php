@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.1.0 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.1.1 for IP-Symcon 9.1.
  * Read-only planning module. No RequestAction / SetValue of foreign variables.
  */
 class EnergyManager extends IPSModuleStrict
@@ -178,18 +178,18 @@ class EnergyManager extends IPSModuleStrict
             $payload = $this->json($snapshot);
             $this->SetBuffer('Snapshot', $payload);
             $this->SetBuffer('Diagnostics', $this->json($diag));
-            SetValueString($this->GetIDForIdent('ForecastSnapshot'), $payload);
-            SetValueString($this->GetIDForIdent('ForecastDiagnostic'), $this->json($diag));
-            SetValueString($this->GetIDForIdent('ForecastStatus'), (string) $snapshot['status']);
+            $this->SetValue('ForecastSnapshot', $payload);
+            $this->SetValue('ForecastDiagnostic', $this->json($diag));
+            $this->SetValue('ForecastStatus', (string) $snapshot['status']);
             return $this->json(['status' => $snapshot['status'], 'slots' => count($snapshot['slots']), 'issues' => $snapshot['issues']]);
         } catch (Throwable $e) {
             $diag = ['status' => 'error', 'message' => $e->getMessage(), 'at' => time()];
             $this->SetBuffer('Diagnostics', $this->json($diag));
             // Never serve old cache after a failed new build.
             $this->SetBuffer('Snapshot', '');
-            SetValueString($this->GetIDForIdent('ForecastStatus'), 'error');
-            SetValueString($this->GetIDForIdent('ForecastDiagnostic'), $this->json($diag));
-            SetValueString($this->GetIDForIdent('ForecastSnapshot'), $this->json($this->unavailable('smartcharge-main', 'calculation_failed')));
+            $this->SetValue('ForecastStatus', 'error');
+            $this->SetValue('ForecastDiagnostic', $this->json($diag));
+            $this->SetValue('ForecastSnapshot', $this->json($this->unavailable('smartcharge-main', 'calculation_failed')));
             return $this->json($diag);
         }
     }
@@ -365,6 +365,8 @@ class EnergyManager extends IPSModuleStrict
             'status' => $snapshot['status'], 'builtAt' => $now, 'issues' => $snapshot['issues'],
             'sourceIds' => ['pv' => $pvID, 'pvValid' => $validID, 'house' => $houseId, 'weather' => $weatherID],
             'historicalHouseHourlySamples' => count($history), 'houseMeasurementMode' => $houseMode, 'parsedPvSlots' => count($pvSlots),
+            'pvJsonTopLevelKeys' => is_array($pv) ? array_slice(array_keys($pv), 0, 30) : [],
+            'pvJsonFirstSlotKeys' => is_array($pv) && isset($this->findSlotList($pv)[0]) && is_array($this->findSlotList($pv)[0]) ? array_slice(array_keys($this->findSlotList($pv)[0]), 0, 30) : [],
             'parsedWeatherSlots' => count($weatherSlots), 'measuredOutsideC' => $outsideNow,
             'hotWaterC' => $hotWaterNow, 'hotWaterTargetC' => $hotWaterTarget,
             'heatPumpRunning' => $heatPumpRunning, 'heatPumpAssumedW' => $this->ReadPropertyInteger('HeatingPowerW'),

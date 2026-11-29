@@ -1,3 +1,5 @@
+> **Version 0.1.1:** Fehlerbehebung für IPSModuleStrict: Statusvariablen werden ausschließlich über `$this->SetValue(Ident, Wert)` gesetzt. Die Diagnose zeigt zusätzlich die Struktur-Schlüssel der PV-JSON-Daten an.
+
 # Symcon EnergyManager – Version 0.1.0 (Entwicklungsstand)
 
 Eigenständiges **IP-Symcon-9.1-Modul** mit lesender Stundenprognose für SmartCharge, ohne Steuerungsbefehle. Die Architektur ist für GitHub-Installation per Symcon Module Control vorbereitet. **Nicht an einer laufenden Symcon-9.1-Installation getestet; nur PHP-/Offline-Schema- und Mocktests.**

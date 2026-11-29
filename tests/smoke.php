@@ -5,6 +5,9 @@ class IPSModuleStrict {
     public int $InstanceID = 9000;
     protected array $properties = [];
     protected array $buffers = [];
+    protected array $values = [];
+    protected function SetValue(string $ident, mixed $value): void {$this->values[$ident]=$value;}
+    public function testValue(string $ident): mixed {return $this->values[$ident]??null;}
     public function Create(): void {}
     public function ApplyChanges(): void {}
     protected function RegisterPropertyInteger(string $k,int $v): void {$this->properties[$k]=$v;}
@@ -54,6 +57,7 @@ for($i=0;$i<25;$i++) $hours[]=['startTs'=>$start+$i*3600,'endTs'=>$start+($i+1)*
 $GLOBALS['mockValues'][101]=json_encode(['slots'=>$hours]);
 $r=json_decode($m->Recalculate(),true);
 assert(in_array($r['status'],['partial','ok'],true));
+assert($m->testValue('ForecastStatus') === $r['status']);
 $forecast=json_decode($m->GetForecast('smartcharge-main'),true);
 file_put_contents(sys_get_temp_dir().'/sem_test_forecast.json', json_encode($forecast));
 assert($forecast['schemaVersion']===1);
