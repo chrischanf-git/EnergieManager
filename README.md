@@ -1,3 +1,11 @@
+## Update 0.1.4
+
+- Korrigiert: Fehlende PV-Werte in der angebrochenen ersten Stunde machen bei aktiver Speicherplanung nicht mehr automatisch alle späteren Stunden ungültig. In diesem Fall wird der gemessene Batterie-SoC als konstante Ausgangsbasis für die erste vollständige Stunde verwendet und die Schätzung ausdrücklich gekennzeichnet.
+- Fehlende Stunden **nach** Beginn der verwertbaren Prognose sperren weiterhin die Speicher-Folgeprognose.
+- Diagnose ergänzt um Zeitabdeckung und Begründung der ersten fünf ungültigen Stunden.
+- Wetterprognose-ID `1` ist kein Stunden-JSON; das Feld leer lassen, bis eine echte Wetter-JSON-Variable gefunden ist.
+- Modul ist nur zur Auswertung; keine automatische Steuerung. SmartCharge vorerst im Simulationsmodus belassen.
+
 # Version 0.1.3 – ausführliche Instanzkonfiguration
 
 Alle Auswahlfelder wurden in sechs thematische Bereiche gegliedert und um konkrete Hinweise erweitert.

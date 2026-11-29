@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.1.3 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.1.4 for IP-Symcon 9.1.
  * Read-only planning module. No RequestAction / SetValue of foreign variables.
  */
 class EnergyManager extends IPSModuleStrict
@@ -65,7 +65,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.1.3 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.1.4 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -303,6 +303,7 @@ class EnergyManager extends IPSModuleStrict
         $horizonEnd = $now + max(1, min(24, $this->ReadPropertyInteger('ForecastHours'))) * 3600;
         $slots = [];
         $storageUnknownAfterGap = false;
+        $initialPvGap = false;
         $usable = 0;
         $invalid = 0;
         $safety = max(0, $this->ReadPropertyInteger('SafetyMarginW'));
@@ -337,8 +338,21 @@ class EnergyManager extends IPSModuleStrict
             }
             // The archive house baseline already includes heat pump cycles. Do not add 2000 W again.
             $houseW = $house['value'] === null ? null : round(max(0.0, (float) $house['value']), 3);
+            // PVWetter often exports the next 24 *full* hours without the current
+            // partial hour. Do not let a missing initial partial hour poison
+            // the complete future storage forecast. Assume zero planned charging
+            // for that uncovered initial interval, retain the measured SoC and
+            // flag the assumption. A later internal gap remains blocking.
             if ($storageConfigured && ($pvW === null || $houseW === null)) {
-                $storageUnknownAfterGap = true;
+                if ($usable === 0 && $slots === []) {
+                    $initialPvGap = true;
+                    $intervalIssues[] = 'initial_partial_hour_uncovered';
+                } else {
+                    $storageUnknownAfterGap = true;
+                }
+            }
+            if ($initialPvGap && $pvW !== null && $houseW !== null) {
+                $intervalIssues[] = 'storage_initial_soc_assumed_constant_during_gap';
             }
             if ($storageUnknownAfterGap) {
                 $intervalIssues[] = 'storage_future_state_unknown_after_gap';
@@ -406,6 +420,19 @@ class EnergyManager extends IPSModuleStrict
             'hotWaterC' => $hotWaterNow, 'hotWaterTargetC' => $hotWaterTarget,
             'heatPumpRunning' => $heatPumpRunning, 'heatPumpAssumedW' => $this->ReadPropertyInteger('HeatingPowerW'),
             'note' => 'Archivstunden werden optional nach Wetter-/WW-/Vorlauftemperatur gewichtet; WP mit ca. 2000 W nur diagnostisch. Kein doppelter Wärmepumpenaufschlag.',
+            'pvCoverageStart' => $pvSlots !== [] ? $pvSlots[0]['start'] : null,
+            'pvCoverageEnd' => $pvSlots !== [] ? $pvSlots[count($pvSlots) - 1]['end'] : null,
+            'forecastStart' => $now,
+            'forecastEnd' => $horizonEnd,
+            'usableSlots' => $usable,
+            'invalidSlots' => $invalid,
+            'initialPvGap' => $initialPvGap,
+            'invalidSlotSamples' => array_slice(array_map(static fn(array $slot): array => [
+                'startTs' => $slot['startTs'], 'endTs' => $slot['endTs'],
+                'pvW' => $slot['pvW'], 'houseW' => $slot['houseW'], 'issues' => $slot['issues']
+            ], array_values(array_filter($slots, static fn(array $slot): bool => !$slot['valid']))), 0, 5),
+            'batteryCapacityKWh' => $capacity, 'batteryMaxChargeW' => $maxBatteryW,
+            'storageConfigured' => $storageConfigured,
             'weatherTrainingSamples' => count($outdoorHistory), 'hotWaterTrainingSamples' => count($hotWaterHistory), 'flowTrainingSamples' => count($flowHistory),
             'flowC' => $this->numberValue($this->ReadPropertyInteger('FlowTemperatureVariable'), $this->ReadPropertyFloat('FlowTemperatureScale')),
             'returnC' => $this->numberValue($this->ReadPropertyInteger('ReturnTemperatureVariable'), $this->ReadPropertyFloat('ReturnTemperatureScale')),
