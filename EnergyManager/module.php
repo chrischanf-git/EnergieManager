@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.1.4 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.1.5 for IP-Symcon 9.1.
  * Read-only planning module. No RequestAction / SetValue of foreign variables.
  */
 class EnergyManager extends IPSModuleStrict
@@ -46,6 +46,13 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyFloat('BatteryTargetSoc', 80.0);
         $this->RegisterPropertyInteger('BatteryMaxChargeW', 0);
         $this->RegisterPropertyBoolean('BatteryPlanningEnabled', false);
+        // Two EcoFlow Stream 5000 AC units are exposed by Modbus as ONE aggregate group.
+        $this->RegisterPropertyBoolean('EcoflowPlanningEnabled', false);
+        $this->RegisterPropertyInteger('EcoflowSocVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowPowerVariable', 0);
+        $this->RegisterPropertyFloat('EcoflowCapacityKWh', 0.0);
+        $this->RegisterPropertyFloat('EcoflowTargetSoc', 80.0);
+        $this->RegisterPropertyInteger('EcoflowMaxChargeW', 0);
         $this->RegisterPropertyString('AllowedConsumers', 'smartcharge-main');
         $this->RegisterPropertyInteger('UpdateMinutes', 15);
         $this->RegisterPropertyInteger('ForecastHours', 24);
@@ -65,7 +72,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.1.4 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.1.5 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -127,7 +134,17 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'NumberSpinner', 'name' => 'BatteryMaxChargeW', 'caption' => 'Maximale erlaubte Akku-Ladeleistung in W (nicht kW)', 'minimum' => 0],
                 ['type' => 'Label', 'caption' => 'Kapazität und Ladeleistung nach realen Gerätewerten eintragen. Bis die Speicherplanung plausibel eingerichtet ist, gibt es aus Sicherheitsgründen kein freigegebenes Flex-Budget. Modell ist vereinfacht; kein verbindlicher Speicherladefahrplan.']
             ]],
-            ['type' => 'ExpansionPanel', 'caption' => '6. Prognose, Sicherheit und SmartCharge', 'items' => [
+            ['type' => 'ExpansionPanel', 'caption' => '6. EcoFlow Stream 5000 AC (2 Geräte = EINE Gruppe)', 'items' => [
+                ['type' => 'Label', 'caption' => 'Die beiden EcoFlow-Geräte werden über das Modbus-Gerät Stream 5000 AC 1 als SYSTEMWERTE zusammengefasst. Bitte KEINE beiden Einzelgeräte zusätzlich zu den Summenwerten eintragen. EcoFlow-Gruppe erst aktivieren, wenn nutzbare Gesamtkapazität und Ladegrenze bekannt sind.'],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowSocVariable', 'caption' => 'EcoFlow System-Batterieladezustand (%), Screenshot-ID 37117', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowPowerVariable', 'caption' => 'EcoFlow Batterieleistung (+ Entladen, - Laden), Screenshot-ID 33779; nur Diagnose', 'validVariableTypes' => [1, 2]],
+                ['type' => 'NumberSpinner', 'name' => 'EcoflowCapacityKWh', 'caption' => 'Nutzbare GESAMTKAPAZITÄT beider EcoFlow-Geräte in kWh', 'digits' => 2, 'minimum' => 0],
+                ['type' => 'NumberSpinner', 'name' => 'EcoflowTargetSoc', 'caption' => 'EcoFlow Ziel-SoC in %', 'digits' => 1, 'minimum' => 0, 'maximum' => 100],
+                ['type' => 'NumberSpinner', 'name' => 'EcoflowMaxChargeW', 'caption' => 'Maximale GEMEINSAME Ladeleistung beider EcoFlow-Geräte in W', 'minimum' => 0],
+                ['type' => 'CheckBox', 'name' => 'EcoflowPlanningEnabled', 'caption' => 'EcoFlow-Gruppe in PV-Prioritätsladeplanung berücksichtigen (erst nach vollständiger Konfiguration)'],
+                ['type' => 'Label', 'caption' => 'NICHT als Hausverbrauch oder separate PV-Quelle zuordnen: System-Hausverbrauch (ID 33235), System-Netzleistung (ID 45106), System-PV-Leistung (ID 39685) oder WR-Wirkleistung (ID 31330), solange ihre Messpunkt-Abgrenzung ungeklärt ist. Sie können Werte des Gesamtsystems duplizieren.']
+            ]],
+            ['type' => 'ExpansionPanel', 'caption' => '7. Prognose, Sicherheit und SmartCharge', 'items' => [
                 ['type' => 'NumberSpinner', 'name' => 'SafetyMarginW', 'caption' => 'Zusätzliche Sicherheitsreserve von der PV-Leistung (W)', 'minimum' => 0],
                 ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Automatisch neu berechnen alle ... Minuten', 'minimum' => 5, 'maximum' => 60],
                 ['type' => 'NumberSpinner', 'name' => 'ForecastHours', 'caption' => 'Prognosehorizont in Stunden (maximal 24)', 'minimum' => 1, 'maximum' => 24],
@@ -289,15 +306,46 @@ class EnergyManager extends IPSModuleStrict
         $storageEnabled = $this->ReadPropertyBoolean('BatteryPlanningEnabled');
         $capacity = $this->ReadPropertyFloat('BatteryCapacityKWh');
         $maxBatteryW = $this->ReadPropertyInteger('BatteryMaxChargeW');
-        $storageConfigured = $storageEnabled && $batterySoc !== null && $capacity > 0 && $maxBatteryW > 0;
-        if ($storageEnabled && !$storageConfigured) {
-            $issues[] = 'storage_configuration_incomplete';
-        }
+        $ecoEnabled = $this->ReadPropertyBoolean('EcoflowPlanningEnabled');
+        $ecoSoc = $this->numberValue($this->ReadPropertyInteger('EcoflowSocVariable'));
+        $ecoCapacity = $this->ReadPropertyFloat('EcoflowCapacityKWh');
+        $ecoMaxW = $this->ReadPropertyInteger('EcoflowMaxChargeW');
         $noStorage = $this->ReadPropertyBoolean('NoStationaryStorage');
-        if (!$storageEnabled && !$noStorage) { $issues[] = 'storage_not_modeled'; }
-        if ($storageEnabled && $noStorage) { $issues[] = 'storage_configuration_conflict'; }
-        $storageNeedWh = $storageConfigured ? max(0.0, ($this->ReadPropertyFloat('BatteryTargetSoc') - $batterySoc) / 100.0 * $capacity * 1000.0) : 0.0;
-        $sources[] = $this->sourceInfo('storage', $this->ReadPropertyInteger('BatterySocVariable'), $storageConfigured);
+        $storageGroups = [
+            ['id' => 'byd', 'enabled' => $storageEnabled, 'soc' => $batterySoc, 'capacityKWh' => $capacity,
+                'targetSoc' => $this->ReadPropertyFloat('BatteryTargetSoc'), 'maxChargeW' => $maxBatteryW,
+                'socVariable' => $this->ReadPropertyInteger('BatterySocVariable'),
+                'powerW' => $this->numberValue($this->ReadPropertyInteger('BatteryPowerVariable'))],
+            ['id' => 'ecoflow-group', 'enabled' => $ecoEnabled, 'soc' => $ecoSoc, 'capacityKWh' => $ecoCapacity,
+                'targetSoc' => $this->ReadPropertyFloat('EcoflowTargetSoc'), 'maxChargeW' => $ecoMaxW,
+                'socVariable' => $this->ReadPropertyInteger('EcoflowSocVariable'),
+                'powerW' => $this->numberValue($this->ReadPropertyInteger('EcoflowPowerVariable'))]
+        ];
+        $storageNeedByGroup = [];
+        $storageConfigured = true;
+        $activeStorage = 0;
+        foreach ($storageGroups as $group) {
+            if (!$group['enabled']) {
+                continue;
+            }
+            $activeStorage++;
+            $soc = $group['soc'];
+            $validGroup = $soc !== null && $soc >= 0 && $soc <= 100
+                && $group['capacityKWh'] > 0 && $group['maxChargeW'] > 0
+                && $group['targetSoc'] >= 0 && $group['targetSoc'] <= 100;
+            if (!$validGroup) {
+                $storageConfigured = false;
+                $issues[] = $group['id'] . '_storage_configuration_incomplete';
+            }
+            $storageNeedByGroup[$group['id']] = $validGroup
+                ? max(0.0, ($group['targetSoc'] - $soc) / 100.0 * $group['capacityKWh'] * 1000.0)
+                : 0.0;
+            $sources[] = $this->sourceInfo('storage_' . $group['id'], $group['socVariable'], $validGroup);
+        }
+        if ($activeStorage === 0 && !$noStorage) { $issues[] = 'storage_not_modeled'; }
+        if ($activeStorage > 0 && $noStorage) { $issues[] = 'storage_configuration_conflict'; }
+        $storageConfigured = $storageConfigured && $activeStorage > 0;
+        $storageNeedWh = array_sum($storageNeedByGroup);
         $sources[] = ['role' => 'other_flexible', 'updatedAt' => $now, 'status' => 'degraded'];
 
         $horizonEnd = $now + max(1, min(24, $this->ReadPropertyInteger('ForecastHours'))) * 3600;
@@ -343,7 +391,7 @@ class EnergyManager extends IPSModuleStrict
             // the complete future storage forecast. Assume zero planned charging
             // for that uncovered initial interval, retain the measured SoC and
             // flag the assumption. A later internal gap remains blocking.
-            if ($storageConfigured && ($pvW === null || $houseW === null)) {
+            if ($activeStorage > 0 && ($pvW === null || $houseW === null)) {
                 if ($usable === 0 && $slots === []) {
                     $initialPvGap = true;
                     $intervalIssues[] = 'initial_partial_hour_uncovered';
@@ -359,14 +407,25 @@ class EnergyManager extends IPSModuleStrict
             }
             $needAtStart = round($storageNeedWh, 3);
             $storageW = 0.0;
+            $storagePerGroup = [];
             if ($pvW !== null && $houseW !== null && $storageConfigured && $storageNeedWh > 0) {
-                $preStorageSurplusW = max(0.0, $pvW - $houseW - $safety);
-                $storageW = min((float) $maxBatteryW, $preStorageSurplusW, $storageNeedWh * 3600.0 / $seconds);
-                $storageNeedWh = max(0, $storageNeedWh - $storageW * $seconds / 3600.0);
+                $remainingSurplusW = max(0.0, $pvW - $houseW - $safety);
+                // Stable priority BYD, then EcoFlow; conservative planning, no AC battery discharge.
+                foreach ($storageGroups as $group) {
+                    if (!$group['enabled']) { continue; }
+                    $id = $group['id'];
+                    $chargeW = min((float) $group['maxChargeW'], $remainingSurplusW,
+                        $storageNeedByGroup[$id] * 3600.0 / $seconds);
+                    $storageNeedByGroup[$id] = max(0.0, $storageNeedByGroup[$id] - $chargeW * $seconds / 3600.0);
+                    $storagePerGroup[$id] = round($chargeW, 3);
+                    $storageW += $chargeW;
+                    $remainingSurplusW -= $chargeW;
+                }
+                $storageNeedWh = array_sum($storageNeedByGroup);
             }
             $valid = $pvW !== null && $houseW !== null && !in_array('pv_forecast_invalid', $issues, true)
                 && !in_array('pv_forecast_not_approved_for_automation', $issues, true) && $houseMode > 0 && !in_array('wallbox_separation_missing', $issues, true) && !in_array('pv_source_stale', $issues, true)
-                && !($storageEnabled && !$storageConfigured) && !($storageEnabled && $noStorage)
+                && !($activeStorage > 0 && !$storageConfigured) && !($activeStorage > 0 && $noStorage)
                 && ($storageConfigured || $noStorage) && !$storageUnknownAfterGap;
             if ($valid) {
                 $availW = round(max(0.0, $pvW - $houseW - $storageW - $safety), 3);
@@ -437,6 +496,12 @@ class EnergyManager extends IPSModuleStrict
             'flowC' => $this->numberValue($this->ReadPropertyInteger('FlowTemperatureVariable'), $this->ReadPropertyFloat('FlowTemperatureScale')),
             'returnC' => $this->numberValue($this->ReadPropertyInteger('ReturnTemperatureVariable'), $this->ReadPropertyFloat('ReturnTemperatureScale')),
             'batterySoc' => $batterySoc, 'batteryPlanningEnabled' => $storageEnabled, 'noStationaryStorageConfirmed' => $noStorage,
+            'ecoflowSoc' => $ecoSoc, 'ecoflowPlanningEnabled' => $ecoEnabled, 'ecoflowCapacityKWh' => $ecoCapacity,
+            'ecoflowMaxChargeW' => $ecoMaxW, 'activeStorageGroups' => $activeStorage,
+            'storageGroups' => array_map(static fn(array $g): array => [
+                'id' => $g['id'], 'enabled' => $g['enabled'], 'soc' => $g['soc'],
+                'powerW' => $g['powerW'], 'capacityKWh' => $g['capacityKWh'],
+                'maxChargeW' => $g['maxChargeW']], $storageGroups),
             'gridW' => $this->numberValue($this->ReadPropertyInteger('GridPowerVariable')),
             'wallboxW' => $this->numberValue($this->ReadPropertyInteger('WallboxPowerVariable')),
             'storagePowerW' => $this->numberValue($this->ReadPropertyInteger('BatteryPowerVariable'))

@@ -1,3 +1,16 @@
+# Update 0.1.5 – Zwei logische Speichergruppen (BYD + EcoFlow)
+
+- BYD bleibt mit allen bisherigen Property-Namen und Zuordnungen erhalten.
+- Zwei EcoFlow Stream 5000 AC werden als **eine** Modbus-Gesamtgruppe behandelt. Die System-Summenwerte dürfen nicht ein zweites Mal je Einzelgerät addiert werden.
+- Neue optionale Felder: `EcoflowSocVariable`, `EcoflowPowerVariable`, `EcoflowCapacityKWh`, `EcoflowTargetSoc`, `EcoflowMaxChargeW`, `EcoflowPlanningEnabled`.
+- Screenshot-Referenzen: EcoFlow SoC `37117` (System-Batterieladezustand, %), Gruppen-Batterieleistung `33779` (W: plus Entladen, minus Laden). Andere EcoFlow-Systemmesswerte sind keine automatisch gültige zusätzliche Haus-, Netz- oder PV-Quelle.
+- Die EcoFlow-Gruppe bleibt nach Aktualisierung **deaktiviert**, bis Kapazität und Ladegrenze zuverlässig konfiguriert sind. Erst dann das Häkchen setzen. Bei aktivierter, unvollständiger Gruppe wird **kein** freies Flex-Budget freigegeben.
+- Mit beiden aktiven Gruppen reserviert die vereinfachte Prognose PV-Überschuss zunächst für BYD, danach für die EcoFlow-Gruppe. Eine Prognose über tatsächliche Entladung, dynamische Eigenregelung, AC-Verluste und EcoFlow-Ladefahrpläne ist noch nicht implementiert.
+- Speicher-SoC/Leistung werden aktuell als Momentaufnahme und Diagnose genutzt. Historische Speicheranalyse erfolgt in der nächsten Entwicklungsstufe mit eigener Analyzer-Instanz.
+- `SEM_GetForecast()` bleibt im Schema v1; `storageChargeW` und `storageNeedWh` beziehen sich auf die **Summe** der aktiven Speichergruppen.
+- **Messpunktprüfung notwendig**: Bei AC-gekoppelten EcoFlow-Speichern kann die vorhandene Hausmessung Speicherladung enthalten. Bis die Messpunktabgrenzung geklärt und die Werte plausibilisiert sind, SmartCharge im Simulationsbetrieb halten. Das Modul verändert keine Fremdvariablen und steuert weder Speicher noch Wallbox.
+- PHP-Syntax und Mocktests geprüft, noch kein echter Symcon-9.1-Integrationstest.
+
 ## Update 0.1.4
 
 - Korrigiert: Fehlende PV-Werte in der angebrochenen ersten Stunde machen bei aktiver Speicherplanung nicht mehr automatisch alle späteren Stunden ungültig. In diesem Fall wird der gemessene Batterie-SoC als konstante Ausgangsbasis für die erste vollständige Stunde verwendet und die Schätzung ausdrücklich gekennzeichnet.
