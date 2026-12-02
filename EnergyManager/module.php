@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.1.5 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.2.0 for IP-Symcon 9.1.
  * Read-only planning module. No RequestAction / SetValue of foreign variables.
  */
 class EnergyManager extends IPSModuleStrict
@@ -53,6 +53,31 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyFloat('EcoflowCapacityKWh', 0.0);
         $this->RegisterPropertyFloat('EcoflowTargetSoc', 80.0);
         $this->RegisterPropertyInteger('EcoflowMaxChargeW', 0);
+        $this->RegisterPropertyInteger('EcoflowAcPowerVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowHousePowerVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowAcReactivePowerVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowGridPowerVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowPvPowerVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowBatteryChargeSignVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowErrorCountVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowDeviceCountVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowOnlineCountVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowGroupIdVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowFirmwareRawVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowFirmwareVersionVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowInputLimit1Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowInputLimit2Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowOutputLimit1Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowOutputLimit2Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowInputLimit3Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowInputLimit4Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowOutputLimit3Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowOutputLimit4Variable', 0);
+        $this->RegisterPropertyInteger('EcoflowExternalControlVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowBatterySetpointVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowMeterSetpointVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowInverterSetpointVariable', 0);
+        $this->RegisterPropertyInteger('EcoflowGridSetpointVariable', 0);
         $this->RegisterPropertyString('AllowedConsumers', 'smartcharge-main');
         $this->RegisterPropertyInteger('UpdateMinutes', 15);
         $this->RegisterPropertyInteger('ForecastHours', 24);
@@ -72,7 +97,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.1.5 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.2.0 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -138,10 +163,37 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'Label', 'caption' => 'Die beiden EcoFlow-Geräte werden über das Modbus-Gerät Stream 5000 AC 1 als SYSTEMWERTE zusammengefasst. Bitte KEINE beiden Einzelgeräte zusätzlich zu den Summenwerten eintragen. EcoFlow-Gruppe erst aktivieren, wenn nutzbare Gesamtkapazität und Ladegrenze bekannt sind.'],
                 ['type' => 'SelectVariable', 'name' => 'EcoflowSocVariable', 'caption' => 'EcoFlow System-Batterieladezustand (%), Screenshot-ID 37117', 'validVariableTypes' => [1, 2]],
                 ['type' => 'SelectVariable', 'name' => 'EcoflowPowerVariable', 'caption' => 'EcoFlow Batterieleistung (+ Entladen, - Laden), Screenshot-ID 33779; nur Diagnose', 'validVariableTypes' => [1, 2]],
+                ['type' => 'Label', 'caption' => 'NEU: EcoFlow Systemwerte sind Summenwerte der gesamten Gruppe. WR-Wirkleistung und Batterieleistung haben unterschiedliche Vorzeichen. Alle nachfolgenden System-/Regelvariablen dienen nur der DIAGNOSE – sie werden niemals beschrieben und NICHT zur Hauslast addiert.'],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowBatteryChargeSignVariable', 'caption' => 'ID 46850 Batterieleistung (+ Laden, - Entladen) – Gegensignal zu ID 33779', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowAcPowerVariable', 'caption' => 'ID 31330 WR-Wirkleistung (+ Abgabe, - Bezug), W', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowHousePowerVariable', 'caption' => 'ID 33235 System-Hausverbrauch (Messpunkt erst prüfen), W', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowGridPowerVariable', 'caption' => 'ID 45106 System-Netzleistung (+ Bezug, - Einspeisung), W', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowPvPowerVariable', 'caption' => 'ID 39685 EcoFlow-interne PV-Leistung (nicht Kostal-Gesamt-PV), W', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowAcReactivePowerVariable', 'caption' => 'ID 12617 WR-Blindleistung, var (Diagnose)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowDeviceCountVariable', 'caption' => 'ID 50124 Anzahl Systemgeräte (z. B. 2)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowOnlineCountVariable', 'caption' => 'ID 49679 Anzahl Geräte online', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowErrorCountVariable', 'caption' => 'ID 12961 Anzahl Systemfehler', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowGroupIdVariable', 'caption' => 'ID 52865 Gruppenerkennung (Firmware-abhängig)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowFirmwareRawVariable', 'caption' => 'ID 54358 Firmware-Rohwert', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowFirmwareVersionVariable', 'caption' => 'ID 45167 Firmware-Version (String)', 'validVariableTypes' => [3]],
                 ['type' => 'NumberSpinner', 'name' => 'EcoflowCapacityKWh', 'caption' => 'Nutzbare GESAMTKAPAZITÄT beider EcoFlow-Geräte in kWh', 'digits' => 2, 'minimum' => 0],
                 ['type' => 'NumberSpinner', 'name' => 'EcoflowTargetSoc', 'caption' => 'EcoFlow Ziel-SoC in %', 'digits' => 1, 'minimum' => 0, 'maximum' => 100],
                 ['type' => 'NumberSpinner', 'name' => 'EcoflowMaxChargeW', 'caption' => 'Maximale GEMEINSAME Ladeleistung beider EcoFlow-Geräte in W', 'minimum' => 0],
                 ['type' => 'CheckBox', 'name' => 'EcoflowPlanningEnabled', 'caption' => 'EcoFlow-Gruppe in PV-Prioritätsladeplanung berücksichtigen (erst nach vollständiger Konfiguration)'],
+                ['type' => 'Label', 'caption' => 'Nur lesen: Modbus-Regel- und Leistungsgrenzwerte (bei dir bisher oft 0 / nie aktualisiert). NICHT für die Prognose als gemessene Istleistung verwenden. Die Auswahl verändert KEINE Einstellungen am EcoFlow-Gerät.'],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowExternalControlVariable', 'caption' => 'ID 32382 Aktiver externer Regelpunkt (Rohwert)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowBatterySetpointVariable', 'caption' => 'ID 20545 Batterie-Regelsollleistung (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowMeterSetpointVariable', 'caption' => 'ID 44317 Zähler-Regelsollleistung (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowInverterSetpointVariable', 'caption' => 'ID 15195 WR-Regelsollleistung (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowGridSetpointVariable', 'caption' => 'ID 10861 Netzanschluss-Regelsollleistung (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowInputLimit1Variable', 'caption' => 'ID 59905 Eingangsleistungsgrenze 1 (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowOutputLimit1Variable', 'caption' => 'ID 38073 Ausgangsleistungsgrenze 1 (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowInputLimit2Variable', 'caption' => 'ID 48992 Eingangsleistungsgrenze 2 (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowOutputLimit2Variable', 'caption' => 'ID 29750 Ausgangsleistungsgrenze 2 (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowInputLimit3Variable', 'caption' => 'ID 52961 Eingangsleistungsgrenze 3 (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowOutputLimit3Variable', 'caption' => 'ID 21710 Ausgangsleistungsgrenze 3 (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowInputLimit4Variable', 'caption' => 'ID 14419 Eingangsleistungsgrenze 4 (W)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'SelectVariable', 'name' => 'EcoflowOutputLimit4Variable', 'caption' => 'ID 38330 Ausgangsleistungsgrenze 4 (W)', 'validVariableTypes' => [1, 2]],
                 ['type' => 'Label', 'caption' => 'NICHT als Hausverbrauch oder separate PV-Quelle zuordnen: System-Hausverbrauch (ID 33235), System-Netzleistung (ID 45106), System-PV-Leistung (ID 39685) oder WR-Wirkleistung (ID 31330), solange ihre Messpunkt-Abgrenzung ungeklärt ist. Sie können Werte des Gesamtsystems duplizieren.']
             ]],
             ['type' => 'ExpansionPanel', 'caption' => '7. Prognose, Sicherheit und SmartCharge', 'items' => [
@@ -311,6 +363,8 @@ class EnergyManager extends IPSModuleStrict
         $ecoCapacity = $this->ReadPropertyFloat('EcoflowCapacityKWh');
         $ecoMaxW = $this->ReadPropertyInteger('EcoflowMaxChargeW');
         $noStorage = $this->ReadPropertyBoolean('NoStationaryStorage');
+        $ecoflowTelemetry = $this->ecoflowTelemetry();
+        $ecoGroupOnline = $ecoflowTelemetry['groupOnline'] ?? null;
         $storageGroups = [
             ['id' => 'byd', 'enabled' => $storageEnabled, 'soc' => $batterySoc, 'capacityKWh' => $capacity,
                 'targetSoc' => $this->ReadPropertyFloat('BatteryTargetSoc'), 'maxChargeW' => $maxBatteryW,
@@ -333,6 +387,10 @@ class EnergyManager extends IPSModuleStrict
             $validGroup = $soc !== null && $soc >= 0 && $soc <= 100
                 && $group['capacityKWh'] > 0 && $group['maxChargeW'] > 0
                 && $group['targetSoc'] >= 0 && $group['targetSoc'] <= 100;
+            if ($group['id'] === 'ecoflow-group' && $ecoGroupOnline === false) {
+                $validGroup = false;
+                $issues[] = 'ecoflow_group_not_fully_online';
+            }
             if (!$validGroup) {
                 $storageConfigured = false;
                 $issues[] = $group['id'] . '_storage_configuration_incomplete';
@@ -504,9 +562,67 @@ class EnergyManager extends IPSModuleStrict
                 'maxChargeW' => $g['maxChargeW']], $storageGroups),
             'gridW' => $this->numberValue($this->ReadPropertyInteger('GridPowerVariable')),
             'wallboxW' => $this->numberValue($this->ReadPropertyInteger('WallboxPowerVariable')),
-            'storagePowerW' => $this->numberValue($this->ReadPropertyInteger('BatteryPowerVariable'))
+            'storagePowerW' => $this->numberValue($this->ReadPropertyInteger('BatteryPowerVariable')),
+            'ecoflowTelemetry' => $ecoflowTelemetry
         ];
         return [$snapshot, $diag];
+    }
+
+    /** Optional EcoFlow group telemetry, read-only. Missing/never-updated values are not interpreted as measurements. */
+    private function ecoflowTelemetry(): array
+    {
+        $fields = [
+            'acPowerW' => 'EcoflowAcPowerVariable', 'houseW' => 'EcoflowHousePowerVariable',
+            'reactiveVar' => 'EcoflowAcReactivePowerVariable', 'gridW' => 'EcoflowGridPowerVariable',
+            'pvW' => 'EcoflowPvPowerVariable', 'batteryChargePositiveW' => 'EcoflowBatteryChargeSignVariable',
+            'deviceCount' => 'EcoflowDeviceCountVariable', 'onlineCount' => 'EcoflowOnlineCountVariable',
+            'errorCount' => 'EcoflowErrorCountVariable', 'groupIdRaw' => 'EcoflowGroupIdVariable',
+            'firmwareRaw' => 'EcoflowFirmwareRawVariable', 'firmwareVersion' => 'EcoflowFirmwareVersionVariable',
+            'externalControlRaw' => 'EcoflowExternalControlVariable',
+            'batterySetpointW' => 'EcoflowBatterySetpointVariable',
+            'meterSetpointW' => 'EcoflowMeterSetpointVariable',
+            'inverterSetpointW' => 'EcoflowInverterSetpointVariable',
+            'gridSetpointW' => 'EcoflowGridSetpointVariable',
+            'inputLimit1W' => 'EcoflowInputLimit1Variable', 'outputLimit1W' => 'EcoflowOutputLimit1Variable',
+            'inputLimit2W' => 'EcoflowInputLimit2Variable', 'outputLimit2W' => 'EcoflowOutputLimit2Variable',
+            'inputLimit3W' => 'EcoflowInputLimit3Variable', 'outputLimit3W' => 'EcoflowOutputLimit3Variable',
+            'inputLimit4W' => 'EcoflowInputLimit4Variable', 'outputLimit4W' => 'EcoflowOutputLimit4Variable'
+        ];
+        $result = [];
+        foreach ($fields as $key => $property) {
+            $id = $this->ReadPropertyInteger($property);
+            if (!$this->isVariable($id)) { continue; }
+            $updated = (int) (IPS_GetVariable($id)['VariableUpdated'] ?? 0);
+            $raw = GetValue($id);
+            $result[$key] = [
+                'id' => $id,
+                'value' => is_scalar($raw) ? $raw : null,
+                'updatedAt' => $updated > 0 ? $updated : null,
+                'stale' => $updated === 0 || time() - $updated > 900
+            ];
+        }
+        $mainPowerId = $this->ReadPropertyInteger('EcoflowPowerVariable');
+        if ($this->isVariable($mainPowerId)) {
+            $result['batteryDischargePositiveW'] = [
+                'id' => $mainPowerId,
+                'value' => $this->numberValue($mainPowerId),
+                'updatedAt' => (int)(IPS_GetVariable($mainPowerId)['VariableUpdated'] ?? 0)
+            ];
+        }
+        $a = $result['batteryChargePositiveW']['value'] ?? null;
+        $b = $result['batteryDischargePositiveW']['value'] ?? null;
+        if (is_numeric($a) && is_numeric($b)
+            && !($result['batteryChargePositiveW']['stale'] ?? true)
+            && abs((float)$a + (float)$b) > max(100.0, 0.1 * max(abs((float)$a), abs((float)$b)))) {
+            $result['powerSignCheck'] = 'mismatch_check_timestamps_and_meaning';
+        }
+        $online = $result['onlineCount']['value'] ?? null;
+        $devices = $result['deviceCount']['value'] ?? null;
+        if (is_numeric($online) && is_numeric($devices) && $devices > 0
+            && !($result['onlineCount']['stale'] ?? true) && !($result['deviceCount']['stale'] ?? true)) {
+            $result['groupOnline'] = (int)$online >= (int)$devices;
+        }
+        return $result;
     }
 
     private function houseHourlyHistory(int $varId, int $now, ?float $factor = null): array

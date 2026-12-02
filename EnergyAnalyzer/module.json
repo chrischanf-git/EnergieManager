@@ -1,0 +1,12 @@
+{
+  "id": "{A17A9922-7467-46E4-8340-F9A6F85B2E43}",
+  "name": "EnergyAnalyzer",
+  "type": 3,
+  "vendor": "SY-Electric",
+  "aliases": ["Symcon EnergyAnalyzer"],
+  "url": "https://github.com/chrischanf-git",
+  "parentRequirements": [],
+  "childRequirements": [],
+  "implemented": [],
+  "prefix": "SEA"
+}

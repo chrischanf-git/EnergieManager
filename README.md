@@ -100,3 +100,64 @@ Der Mocktest prüft 24h-Slots, partielle Stunde, Bilanz, Caching, unbekannte Ver
 - KNX-Temperaturen besitzen getrennte, editierbare Skalierungsfaktoren (Vorgabe 0.1 für WW/Vorlauf/Rücklauf). Bei Datenquellen direkt in °C auf 1.0 ändern.
 - Die vorausschauende Budget-Freigabe bleibt bei nicht geplanter Hausbatterie gesperrt; Kapazität und Ladeleistung müssen konfiguriert werden.
 - `parsedWeatherSlots=0` ist weiterhin möglich, wenn das Wetter-JSON kein unterstütztes flaches Stundenformat hat; dann wird die Außentemperatur als schwächerer Ersatz verwendet.
+
+## Version 0.2.0 – EcoFlow-Modbus erweitert + EnergyAnalyzer (erster Analyseschritt)
+
+### EcoFlow als **eine Speichergruppe**, zwei Geräte
+
+Die bisherige BYD-Konfiguration und die EcoFlow-Hauptzuordnungen bleiben beim Update erhalten. In den EcoFlow-Einstellungen sind jetzt weitere optionale Diagnosedaten aus dem gemeinsamen Modbus-System verfügbar. **Diese Variablen werden niemals geschrieben oder als zusätzliche Haus- bzw. PV-Leistung summiert.**
+
+| Symcon-ID | Quelle | Funktion | Nutzung |
+|---:|---|---|---|
+| 37117 | System-Batterieladezustand | SoC % | Planung |
+| 33779 | Batterieleistung | **+ Entladen / − Laden** | Diagnose |
+| 46850 | Batterieleistung | **+ Laden / − Entladen** | Gegenprüfung |
+| 31330 | WR-Wirkleistung | + Abgabe / − Bezug | Diagnose |
+| 33235 | System-Hausverbrauch | Hauswert, Messpunkt ungeprüft | Nur Diagnose |
+| 45106 | System-Netzleistung | + Bezug / − Einspeisung | Nur Diagnose |
+| 39685 | System-PV-Leistung | Nur EcoFlow-PV | Nur Diagnose |
+| 12617 | WR-Blindleistung | var | Nur Diagnose |
+| 50124 | System: Geräte insgesamt | Anzahl | Gruppenüberwachung |
+| 49679 | System: Geräte online | Anzahl | Gruppenüberwachung |
+| 12961 | Systemfehler | Anzahl | Diagnose |
+| 52865 | Gruppenerkennung | Firmware-abhängig | Diagnose |
+| 54358 | Firmware-Rohwert | Integer | Diagnose |
+| 45167 | Firmware-Version | String | Diagnose |
+| 32382 | Aktiver externer Regelpunkt | Rohwert | Nur lesen |
+| 20545 | Batterie-Regelsollleistung | W | Nur lesen |
+| 44317 | Zähler-Regelsollleistung | W | Nur lesen |
+| 15195 | WR-Regelsollleistung | W | Nur lesen |
+| 10861 | Netzanschluss-Regelsollleistung | W | Nur lesen |
+| 59905 / 38073 | Eingang / Ausgang 1 | W | Nur lesen |
+| 48992 / 29750 | Eingang / Ausgang 2 | W | Nur lesen |
+| 52961 / 21710 | Eingang / Ausgang 3 | W | Nur lesen |
+| 14419 / 38330 | Eingang / Ausgang 4 | W | Nur lesen |
+
+Die optionale Diagnose `ecoflowTelemetry` zeigt Wert, Zeitstempel und bei ausstehenden/alten Werten `stale=true`. Bei aktueller, aber unvollständiger Online-Anzahl wird das **geplante** flexible Budget gesperrt, solange die EcoFlow-Planung aktiviert ist. Die SoC- und Kapazitätswerte müssen weiterhin manuell geprüft werden; die EcoFlow-Ladeleistung lässt sich nicht zuverlässig aus Leistungsgrenzwerten ableiten.
+
+### Neue Instanz „EnergyAnalyzer“
+
+Im selben Repository ist nun ein zweiter Modultyp **EnergyAnalyzer** enthalten. Die Instanz arbeitet mit den Symcon-Archivwerten; die vorhandene EnergyManager-Prognose wird dadurch **noch nicht automatisch verändert**.
+
+1. Nach dem GitHub-Update eine zweite Instanz **Symcon EnergyAnalyzer** anlegen.
+2. Archivinstanz wählen oder leer lassen, um die erste Archivinstanz automatisch zu nutzen.
+3. Archivierte **Standardmessvariablen** für Hausleistung, PV, Außentemperatur, Warmwasser, Vor-/Rücklauf, BYD und EcoFlow manuell zuordnen. Archivierte **Zähler** sind für dieses erste Stundenmittelwert-Modell nicht geeignet; sie werden abgelehnt.
+4. KNX-Temperaturen bei den beobachteten Rohwerten zunächst mit Faktor `0,1` konfigurieren; bei bereits in Grad Celsius vorliegenden Werten Faktor `1` einstellen.
+5. „Archivquellen prüfen“ betätigen. Der Status `usable=true` zeigt eine unterstützte, archivierte Standardvariable.
+6. „Nächsten Archivabschnitt analysieren“ einmal ausführen. Die Analyse arbeitet standardmäßig jeweils **14 Tage** ab; mit dem optionalen Timer setzt sie die Archivdurchläufe fort (Vorgabe **aus**).
+7. Über `SEA_GetProfile($instanceID)` können die berechneten **Monat × Werktag/Wochenende × Stunde**-Profile als JSON eingesehen werden. Die Ausgabe enthält Anzahl, Mittelwert und Standardabweichung je Zeitklasse.
+
+**Noch nicht implementiert:** Verknüpfung der Jahresprofile mit dem EnergyManager-Forecast, Kausalmodell der Wärmepumpe, automatische Erkennung der Umbauzeitpunkte und Darstellung als HTML-Kachel. Das sind die nächsten Arbeitspakete. Die Originaldaten bleiben im Archiv; die Instanz speichert nur statistische Aggregate.
+
+**Achtung:** Bei Änderungen von Datenquelle, Skalierung oder Analysezeitraum muss zunächst „Analyse zurücksetzen“ ausgeführt werden. Die gespeicherten Aggregate werden sonst bewusst nicht mit anders definierten Quellen vermischt.
+
+### Neue Schnittstellen
+
+```php
+SEA_CheckSources($analyzerInstanceID); // Bestandsprüfung, nur lesen
+SEA_ProcessNext($analyzerInstanceID); // einen Archivabschnitt verarbeiten
+SEA_GetProfile($analyzerInstanceID);  // gespeicherte statistische Profile
+SEA_ResetAnalysis($analyzerInstanceID); // Aggregate zurücksetzen
+```
+
+Symcon-9.1-Integrationstest steht aus. Die beigelegten `tests/` sind nur Offline-Mocktests und keine Garantie, dass fremde Modbus-Variablen oder Archive bereits richtig zugeordnet sind. SmartCharge weiterhin im Simulationsbetrieb lassen.
