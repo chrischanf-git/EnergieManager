@@ -1,3 +1,17 @@
+# EnergyManager / EnergyAnalyzer 0.2.4 – Netzbezug, Hausgesamtleistung und Wasch-/Trockneranalyse
+
+**Neu:** Im EnergyAnalyzer können neben der als **gesamter aktueller Hausverbrauch** definierten Hausleistung jetzt die historische **Netzbezugs-/Netzleistung** sowie separate elektrische **Wirkleistungen für Waschmaschine und Trockner** zugeordnet werden. Die neuen Quellen unterstützen alle bisherigen Funktionen für Quellenwechsel, Mehrfach-IDs und Plausibilitätskontrolle. **Geräte werden nicht zur Hausleistung addiert.**
+
+Für die beiden Hausgeräte gibt es zusätzlich eine **separate, begrenzte Rohdatenanalyse**, die abgeschlossene Wasch-/Trocknerprogramme, typische kWh, Dauer, Tageszeiten und ein 15-Minuten-Leistungsprofil erlernt. Die getrennte Verarbeitung lässt den stündlichen Archiv-Analyzer und die SmartCharge-Prognose unberührt. Es werden noch keine Startzeiten vorgeschlagen und keine Geräte geschaltet.
+
+- **EnergyManager:** `GridPowerVariable` war bereits vorhanden und ist jetzt klar als Netzbezug beschriftet; `GridPowerScale` kommt hinzu. `WasherPowerVariable`, `DryerPowerVariable` und deren Skalierungen sind zusätzliche *optionale* Livewerte. Das neue `CurrentPowerSnapshot` zeigt die aktuelle **Haus-Gesamtleistung** und die drei anderen Messwerte (JSON) nebeneinander; der bisherige `SEM_GetForecast()`-Vertrag bleibt unverändert.
+- **EnergyAnalyzer:** Neue Rollen `GridPower`, `WasherPower`, `DryerPower` für die stündliche Archiv-Profilbildung; neue Funktion `SEA_ProcessApplianceNext()` für Rohdaten-Programme, `SEA_GetApplianceProfile()` für den Kurzbericht und `SEA_ResetApplianceAnalysis()` nur für diesen Teil.
+- Alle Archive werden ausschließlich **gelesen**. Die beiden automatisch fortlaufenden Analyse-Timer bleiben standardmäßig **AUS**. Der Geräte-Rohdatenscan ist auf höchstens 24 Stunden und standardmäßig 8.000 archivierte Rohwerte pro Schritt begrenzt.
+- **Update:** GitHub-Paket hochladen, Module aktualisieren, vorhandene Konfiguration öffnen und zusätzliche Variablen manuell zuordnen. Die bisherigen Werte bleiben bestehen. Für die neu ausgewählten Historienrollen **„Analyse zurücksetzen“** und neu starten; der Geräte-Rohdatenscan beginnt eigenständig mit dem ersten Aufruf. Der EnergyManager-Prognosecache wird beim nächsten Recalculate neu gefüllt.
+- **Noch nicht live getestet** unter IP-Symcon 9.1; Syntax und die beigelegten Offline-Tests bilden den bisherigen Prüfstand. SmartCharge bis zur abgestimmten Bilanz im Simulationsbetrieb halten.
+
+**Vollständige Konfiguration und Grenzen:** [`docs/appliance-analysis.md`](docs/appliance-analysis.md).
+
 # Version 0.2.3 – Plausibilitätsfilter für Archivdaten
 
 **Neu: Ausreißer werden vor dem Aufbau der Lernprofile kontrolliert.** Die bisherigen mehreren historischen IDs pro Messgröße bleiben erhalten. Eine Stunde mit unplausiblen Rohwerten wird nur übernommen, wenn sich aus den plausiblen Zeitanteilen ein belastbarer Mittelwert rekonstruieren lässt; andernfalls wird sie übersprungen bzw. aus einer geeigneten anderen historischen ID übernommen.

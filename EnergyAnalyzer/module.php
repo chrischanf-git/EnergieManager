@@ -3,11 +3,12 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.2.3 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.2.4 – plausible and robust multi-source archive analysis.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
 require_once __DIR__ . '/libs/Plausibility.php';
+require_once __DIR__ . '/libs/ApplianceCycles.php';
 
 class EnergyAnalyzer extends IPSModuleStrict
 {
@@ -16,7 +17,10 @@ class EnergyAnalyzer extends IPSModuleStrict
     private const MAX_SOURCES_PER_ROLE = 9;
     private const ARCHIVE_MODULE = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
     private const ROLES = [
-        'HousePower' => 'Hausleistung W',
+        'HousePower' => 'Hausleistung – gesamter Hausverbrauch W',
+        'GridPower' => 'Netzbezug / Netzleistung W',
+        'WasherPower' => 'Waschmaschine – Leistung W',
+        'DryerPower' => 'Trockner – Leistung W',
         'PvPower' => 'PV-Leistung W',
         'OutsideC' => 'Außentemperatur °C',
         'HotWaterC' => 'Warmwasser Ist °C',
@@ -48,9 +52,25 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterPropertyInteger('MaxRawChecksPerStep', 16);
         $this->RegisterPropertyInteger('MinRawCoveragePercent', 80);
         $this->RegisterPropertyString('PlausibilityOverrides', '[]');
+        // Independent, low-CPU event analysis on time-bounded raw archive samples.
+        $this->RegisterPropertyInteger('WasherStartW', 25);
+        $this->RegisterPropertyInteger('DryerStartW', 25);
+        $this->RegisterPropertyInteger('ApplianceStartHoldMinutes', 3);
+        $this->RegisterPropertyInteger('ApplianceIdleMinutes', 20);
+        $this->RegisterPropertyInteger('ApplianceMinCycleMinutes', 15);
+        $this->RegisterPropertyInteger('ApplianceMinCycleEnergyWh', 50);
+        $this->RegisterPropertyInteger('ApplianceMaxCycleMinutes', 480);
+        $this->RegisterPropertyInteger('ApplianceSampleMaxAgeMinutes', 60);
+        $this->RegisterPropertyInteger('ApplianceRawCapPerStep', 8000);
+        $this->RegisterPropertyInteger('ApplianceChunkHours', 24);
+        $this->RegisterPropertyBoolean('AutoContinueAppliances', false);
+        $this->RegisterPropertyInteger('ApplianceUpdateMinutes', 60);
+        $this->RegisterTimer('ContinueApplianceAnalysis', 0, 'SEA_ProcessApplianceNext($_IPS["TARGET"]);');
         $this->RegisterTimer('ContinueAnalysis', 0, 'SEA_ProcessNext($_IPS["TARGET"]);');
         $this->RegisterVariableString('AnalysisStatus', 'Archiv-Analyse Status', '', 10);
         $this->RegisterVariableString('AnalysisSummary', 'Archiv-Analyse Ergebnis (JSON)', '', 20);
+        $this->RegisterVariableString('ApplianceStatus', 'Gerätezyklen – Status', '', 30);
+        $this->RegisterVariableString('ApplianceSummary', 'Gerätezyklen – Übersicht (JSON)', '', 40);
     }
 
     public function ApplyChanges(): void
@@ -58,12 +78,14 @@ class EnergyAnalyzer extends IPSModuleStrict
         parent::ApplyChanges();
         $this->SetTimerInterval('ContinueAnalysis', $this->ReadPropertyBoolean('AutoContinue') ?
             max(5, min(120, $this->ReadPropertyInteger('UpdateMinutes'))) * 60000 : 0);
+        $this->SetTimerInterval('ContinueApplianceAnalysis', $this->ReadPropertyBoolean('AutoContinueAppliances') ?
+            max(15, min(240, $this->ReadPropertyInteger('ApplianceUpdateMinutes'))) * 60000 : 0);
     }
 
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.2.3: Historische Variablen zusammenfuehren und Messausreisser aussortieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.2.4: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
@@ -72,8 +94,17 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Label', 'caption' => 'AKTUELLE / BEVORZUGTE VARIABLE: Die bisherigen Felder bleiben bestehen, sind aber NICHT die einzige Datenquelle. Für frühere IDs im Bereich Zusatzquellen unten weitere Archivvariablen zuordnen. Gleiche Messgröße wird niemals addiert.'],
         ];
         foreach (self::ROLES as $role => $label) {
+            if ($role === 'HousePower') {
+                $elements[] = ['type' => 'Label', 'caption' => 'HAUSLEISTUNG = aktuelle GESAMTE elektrische Verbrauchsleistung des Hauses, inklusive erfasster Waschmaschine und Trockner; die Einzelgeräte werden hier NICHT zusätzlich addiert. Beispiel: Kostal / Aktueller Gesamtverbrauch / Gesamtverbrauch (ID 25505). Wert in W, keine kWh.'];
+            }
+            if ($role === 'GridPower') {
+                $elements[] = ['type' => 'Label', 'caption' => 'NETZBEZUG getrennt von Hausleistung: aktuelle elektrische Netzbezugsleistung in W (z. B. Kostal / Aktuelle Netzentnahme). Wenn die Variable auch Einspeisung ausgibt: positive Werte = Bezug, negative = Einspeisung; bei umgekehrten Vorzeichen Faktor -1 eintragen. NICHT einen Energiezähler in kWh verwenden. Keine Addition zur Hausleistung.'];
+            }
+            if ($role === 'WasherPower') {
+                $elements[] = ['type' => 'Label', 'caption' => 'WASCHMASCHINE und TROCKNER: jeweilige elektrische IST-Leistung in W, bevorzugt vom Zwischenstecker/Aktor mit Archivierung. Kein Ein/Aus-Status und kein kWh-Zähler. Jede Leistung nur einem Gerät zuordnen. Damit werden später Laufzeiten, Energie je Wasch-/Trockengang und typische Lastprofile erkannt.'];
+            }
             $elements[] = ['type' => 'SelectVariable', 'name' => $role . 'Variable', 'caption' => $label . ' - bevorzugte Variable (Priorität 100)', 'validVariableTypes' => [1, 2]];
-            $elements[] = ['type' => 'NumberSpinner', 'name' => $role . 'Scale', 'caption' => $label . ' - Rohwertfaktor (z. B. KNX 0,1; Werte schon in Grad C = 1)', 'digits' => 3];
+            $elements[] = ['type' => 'NumberSpinner', 'name' => $role . 'Scale', 'caption' => $label . ' - Rohwertfaktor: W=1, kW=1000, bereits °C=1, KNX ggf. 0,1', 'digits' => 3];
         }
         $roleOptions = [];
         foreach (self::ROLES as $role => $label) {
@@ -116,6 +147,19 @@ class EnergyAnalyzer extends IPSModuleStrict
                 ['name' => 'hourSpread', 'caption' => 'Stunden-Spannweite', 'width' => '120px', 'add' => 20, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2]]
             ]
         ];
+        $elements[] = ['type' => 'Label', 'caption' => 'GERÄTEZYKLEN: Aus den archivierten ROH-Leistungswerten von Waschmaschine und Trockner werden zeitabhängige Laufzeiten, kWh und typische 15-Minuten-Lastverläufe geschätzt. Pro Schritt höchstens 24 Stunden; dieser Scan ist getrennt von der stündlichen Archivprofil-Analyse. Bei fehlenden Rohdaten keine erfundenen Waschzyklen. Zunächst nur Analyse, keine Start- oder Schaltbefehle.'];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'WasherStartW', 'caption' => 'Waschmaschine: Mindestleistung zum Erkennen eines Programms (W)', 'minimum' => 5, 'maximum' => 1000];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'DryerStartW', 'caption' => 'Trockner: Mindestleistung zum Erkennen eines Programms (W)', 'minimum' => 5, 'maximum' => 1000];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceStartHoldMinutes', 'caption' => 'Start erst nach X Minuten über Mindestleistung', 'minimum' => 1, 'maximum' => 10];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceIdleMinutes', 'caption' => 'Programmende nach X Minuten unter Mindestleistung', 'minimum' => 5, 'maximum' => 90];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceMinCycleMinutes', 'caption' => 'Kürzere erkannte Programme verwerfen (Minuten)', 'minimum' => 1, 'maximum' => 120];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceMinCycleEnergyWh', 'caption' => 'Weniger Energie je Programm verwerfen (Wh)', 'minimum' => 0, 'maximum' => 500];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceMaxCycleMinutes', 'caption' => 'Maximale Programmdauer (Minuten; länger = unplausibel)', 'minimum' => 120, 'maximum' => 960];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceSampleMaxAgeMinutes', 'caption' => 'Messwert ohne neue Aufzeichnung maximal X Minuten fortschreiben', 'minimum' => 2, 'maximum' => 240];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceRawCapPerStep', 'caption' => 'Maximale Rohwerte pro Geräte-Analyseschritt (SymBox-Schutz)', 'minimum' => 100, 'maximum' => 9500];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceChunkHours', 'caption' => 'Geräte-Archiv je Schritt lesen (Stunden; max. 24)', 'minimum' => 1, 'maximum' => 24];
+        $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueAppliances', 'caption' => 'Gerätezyklen automatisch weiter analysieren (Standard AUS)'];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceUpdateMinutes', 'caption' => 'Abstand zwischen zwei Geräte-Analyseschritten (Minuten)', 'minimum' => 15, 'maximum' => 240];
         $elements[] = ['type' => 'Label', 'caption' => 'Qualitaetsbericht: rejectedHours, correctedHours, rejectedRawSamples und rejectedExamples in SEA_GetProfile bzw. Analyseergebnis. Keine Originaldaten werden geloescht. Bei Parameterwechsel: Analyse zuruecksetzen und neu verarbeiten.'];
         $elements[] = ['type' => 'Label', 'caption' => 'ACHTUNG: Änderungen an Variablen, Skalierungen, Grenzwerten oder Zeiträumen erfordern „Analyse zurücksetzen“. Historische Daten bleiben unverändert. Archivkandidaten werden nur vorgeschlagen, nicht automatisch übernommen.'];
         $actions = [
@@ -125,6 +169,9 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessNext($id);'],
             ['type' => 'Button', 'caption' => 'Ergebnis anzeigen', 'onClick' => 'echo SEA_GetProfile($id);'],
             ['type' => 'Button', 'caption' => 'Plausibilitaetsbericht anzeigen', 'onClick' => 'echo SEA_GetQualityReport($id);'],
+            ['type' => 'Button', 'caption' => 'Waschmaschine/Trockner: nächsten Rohdaten-Abschnitt analysieren', 'onClick' => 'echo SEA_ProcessApplianceNext($id);'],
+            ['type' => 'Button', 'caption' => 'Wasch-/Trockengänge: Kurzbericht anzeigen', 'onClick' => 'echo SEA_GetApplianceProfile($id);'],
+            ['type' => 'Button', 'caption' => 'Wasch-/Trockengänge zurücksetzen', 'confirm' => 'Nur erlernte Gerätezyklen zurücksetzen? Archiv bleibt erhalten.', 'onClick' => 'echo SEA_ResetApplianceAnalysis($id);'],
             ['type' => 'Button', 'caption' => 'Analyse zurücksetzen', 'confirm' => 'Bisherige gelernte Profile zurücksetzen? Die Archivdaten bleiben unberührt.', 'onClick' => 'echo SEA_ResetAnalysis($id);']
         ];
         return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -486,6 +533,12 @@ class EnergyAnalyzer extends IPSModuleStrict
         switch ($role) {
             case 'HousePower':
                 return $has('/hausverbrauch|hausleistung|haushaltsverbrauch|gesamtverbrauch/iu') && !$has('/ecoflow/iu') ? 80 : 0;
+            case 'GridPower':
+                return $has('/netzbezug|netzentnahme|netzleistung|grid.{0,12}power|netz.{0,20}bezug/iu') && !$has('/ecoflow/iu') ? 85 : 0;
+            case 'WasherPower':
+                return $has('/waschmaschine|washing.machine|\bwasher\b/iu') && $has('/leistung|power|watt|verbrauch/iu') ? 95 : 0;
+            case 'DryerPower':
+                return $has('/trockner|waeschetrockner|wäschetrockner|\bdryer\b/iu') && $has('/leistung|power|watt|verbrauch/iu') ? 95 : 0;
             case 'PvPower':
                 return $has('/pv.{0,15}leistung|photovoltaik.{0,15}leistung|erzeugungsleistung/iu') ? 65 : 0;
             case 'OutsideC':
@@ -547,6 +600,242 @@ class EnergyAnalyzer extends IPSModuleStrict
             'limits' => $rules,
             'note' => 'Ausgeschlossene Werte nicht fuer Lernprofile verwendet; originale Archivdaten unveraendert.'
         ]);
+    }
+
+    /**
+     * Separate archive workflow: one bounded RAW-data window per action.
+     * The old hourly profiles and the SEM_GetForecast() JSON contract are untouched.
+     * @return string JSON status and compact statistics for user inspection.
+     */
+    public function ProcessApplianceNext(): string
+    {
+        $archive = $this->archive();
+        if ($archive <= 0) { return $this->json(['status' => 'unavailable', 'reason' => 'archive_missing']); }
+        try { $groups = $this->configuredSources(); }
+        catch (Throwable $e) { return $this->json(['status' => 'unavailable', 'reason' => 'invalid_source_configuration', 'message' => $e->getMessage()]); }
+        $checked = json_decode($this->CheckSources(), true);
+        if (!is_array($checked) || isset($checked['sourceConfigurationError'])) {
+            return $this->json(['status' => 'unavailable', 'reason' => 'source_check_failed']);
+        }
+        $sources = [];
+        $earliest = PHP_INT_MAX;
+        foreach (['WasherPower', 'DryerPower'] as $role) {
+            $sources[$role] = [];
+            $valid = [];
+            foreach (($checked['sources'][$role]['selectedVariables'] ?? []) as $info) {
+                if (($info['usable'] ?? false) && !empty($info['firstArchiveTs']) && !empty($info['lastArchiveTs'])) {
+                    $valid[(int)$info['id']] = $info;
+                }
+            }
+            foreach ($groups[$role] as $def) {
+                $meta = $valid[(int)$def['id']] ?? null;
+                if ($meta === null) { continue; }
+                $def['firstArchiveTs'] = (int)$meta['firstArchiveTs'];
+                $def['lastArchiveTs'] = (int)$meta['lastArchiveTs'];
+                $sources[$role][] = $def;
+                $earliest = min($earliest, max((int)$def['fromTs'], (int)$meta['firstArchiveTs']));
+            }
+            usort($sources[$role], static function (array $a, array $b): int {
+                return ((int)$b['priority'] <=> (int)$a['priority'])
+                    ?: ((int)$b['firstArchiveTs'] <=> (int)$a['firstArchiveTs'])
+                    ?: ((int)$b['id'] <=> (int)$a['id']);
+            });
+        }
+        if ($earliest === PHP_INT_MAX) {
+            return $this->json(['status' => 'unavailable', 'reason' => 'no_archived_washer_or_dryer_power',
+                'note' => 'Wirkleistungsvariablen in W zuordnen und historische Aufzeichnung prüfen.']);
+        }
+        $config = [
+            'WasherPower' => $this->applianceConfig('WasherPower'),
+            'DryerPower' => $this->applianceConfig('DryerPower')
+        ];
+        $maxAgeSeconds = max(2, min(240, $this->ReadPropertyInteger('ApplianceSampleMaxAgeMinutes'))) * 60;
+        $rawCap = max(100, min(9500, $this->ReadPropertyInteger('ApplianceRawCapPerStep')));
+        $stepHours = max(1, min(24, $this->ReadPropertyInteger('ApplianceChunkHours')));
+        $fingerprint = hash('sha256', $this->json([
+            'model' => 'appliance-raw-v1', 'archive' => $archive,
+            'years' => $this->ReadPropertyInteger('HistoryYears'),
+            'sources' => array_intersect_key($groups, array_flip(['WasherPower', 'DryerPower'])),
+            'parameters' => $config, 'sampleAge' => $maxAgeSeconds
+        ]));
+        $now = time();
+        $windowStart = strtotime('-' . max(1, min(10, $this->ReadPropertyInteger('HistoryYears'))) . ' years', $now);
+        if ($windowStart === false) { return $this->json(['status' => 'unavailable', 'reason' => 'invalid_start_date']); }
+        $state = json_decode($this->GetBuffer('ApplianceState'), true);
+        if (!is_array($state)) {
+            $firstTs = intdiv(max((int)$windowStart, $earliest), 3600) * 3600;
+            $state = [
+                'fingerprint' => $fingerprint, 'startTs' => $firstTs,
+                'nextTs' => $firstTs, 'endTs' => intdiv($now, 3600) * 3600,
+                'chunks' => 0, 'rawSamples' => 0,
+                'detectors' => [
+                    'WasherPower' => SEMApplianceCycles::emptyDetector(),
+                    'DryerPower' => SEMApplianceCycles::emptyDetector()
+                ],
+                'stats' => [
+                    'WasherPower' => SEMApplianceCycles::emptyStatistics(),
+                    'DryerPower' => SEMApplianceCycles::emptyStatistics()
+                ]
+            ];
+        }
+        if (($state['fingerprint'] ?? '') !== $fingerprint) {
+            return $this->json(['status' => 'unavailable', 'reason' => 'appliance_configuration_changed_reset_required',
+                'note' => 'Nur Gerätezyklen zurücksetzen, dann erneut analysieren.']);
+        }
+        if ($state['nextTs'] >= $state['endTs']) {
+            $this->SetValue('ApplianceStatus', 'fertig');
+            return $this->GetApplianceProfile();
+        }
+        $from = (int)$state['nextTs'];
+        $until = min((int)$state['endTs'], $from + 3600 * $stepHours);
+        $remainingRaw = $rawCap;
+        $newDetectors = $state['detectors'];
+        $newStats = $state['stats'];
+        $counts = ['WasherPower' => 0, 'DryerPower' => 0];
+        foreach (['WasherPower', 'DryerPower'] as $role) {
+            if ($sources[$role] === []) { continue; }
+            try {
+                $minuteValues = $this->readApplianceWindow($archive, $sources[$role], $from, $until,
+                    $maxAgeSeconds, $config[$role]['absoluteMaxW'], $remainingRaw);
+            } catch (Throwable $e) {
+                return $this->json([
+                    'status' => 'unavailable', 'reason' => 'appliance_archive_read_failed',
+                    'device' => $role, 'message' => $e->getMessage(),
+                    'fromTs' => $from, 'endTs' => $until,
+                    'note' => 'Analysefortschritt blieb unverändert. Ggf. Rohdaten-Grenze anpassen oder kleineres Stundenfenster wählen.'
+                ]);
+            }
+            foreach ($minuteValues as $i => $value) {
+                $cycle = SEMApplianceCycles::advance(
+                    $newDetectors[$role], $value, $from + $i * 60, $config[$role], $newStats[$role]
+                );
+                if ($cycle !== null) { ++$counts[$role]; }
+            }
+        }
+        $state['nextTs'] = $until;
+        ++$state['chunks'];
+        $stepRaw = $rawCap - $remainingRaw;
+        $state['rawSamples'] += $stepRaw;
+        $state['detectors'] = $newDetectors;
+        $state['stats'] = $newStats;
+        $this->SetBuffer('ApplianceState', $this->json($state));
+        $status = $until >= $state['endTs'] ? 'completed' : 'partial';
+        $summary = [
+            'status' => $status, 'processedUntil' => $until, 'targetEnd' => $state['endTs'],
+            'chunks' => $state['chunks'], 'readRawSamplesThisStep' => $stepRaw,
+            'readRawSamplesTotal' => $state['rawSamples'], 'newCycles' => $counts,
+            'totalCycles' => [
+                'WasherPower' => $newStats['WasherPower']['cycles'],
+                'DryerPower' => $newStats['DryerPower']['cycles']
+            ],
+            'note' => 'Rohdaten, minutenweise; keine Steuerung. Abschätzung durch Leistungsgrenzwerte. Ergebnisse getrennt vom Gesamt-Hausverbrauch.'
+        ];
+        $this->SetValue('ApplianceStatus', $status);
+        $this->SetValue('ApplianceSummary', $this->json($summary));
+        return $this->json($summary);
+    }
+
+    /**
+     * Per-minute stitch of historical device-power variables (never add them together).
+     * Source limits and priority match the standard hourly archive analysis.
+     * Fail the entire step when raw limits are reached; never trust truncated data.
+     * @return array<int,?float>
+     */
+    private function readApplianceWindow(int $archive, array $definitions, int $from, int $until,
+        int $maxAgeSeconds, float $absoluteMaxW, int &$remainingRaw): array
+    {
+        $minutes = intdiv($until - $from, 60);
+        $chosen = array_fill(0, $minutes, null);
+        $winningPriority = array_fill(0, $minutes, -1);
+        foreach ($definitions as $def) {
+            $sourceFrom = max($from, (int)$def['fromTs'], (int)$def['firstArchiveTs']);
+            $sourceUntil = min($until, (int)$def['toTs'], (int)$def['lastArchiveTs'] + $maxAgeSeconds);
+            if ($sourceFrom >= $sourceUntil) { continue; }
+            $id = (int)$def['id'];
+            $start = max($from, (int)$def['fromTs']);
+            $rows = AC_GetLoggedValues($archive, $id, $start, $sourceUntil - 1, 0);
+            if (!is_array($rows) || count($rows) >= 10000 || count($rows) > $remainingRaw) {
+                throw new RuntimeException('raw_archive_limit_or_invalid_response_for_id_' . $id);
+            }
+            $remainingRaw -= count($rows);
+            $pre = [];
+            $preFrom = max(1, $sourceFrom - $maxAgeSeconds, (int)$def['fromTs']);
+            if ($preFrom < $start) {
+                $pre = AC_GetLoggedValues($archive, $id, $preFrom, $start - 1, 1);
+                if (!is_array($pre) || count($pre) > 1 || count($pre) > $remainingRaw) {
+                    throw new RuntimeException('previous_raw_archive_limit_or_invalid_response_for_id_' . $id);
+                }
+                $remainingRaw -= count($pre);
+            }
+            $events = [];
+            foreach (array_merge($rows, $pre) as $record) {
+                $ts = (int)($record['TimeStamp'] ?? 0);
+                if ($ts < $preFrom || $ts >= $sourceUntil) { continue; }
+                $raw = $record['Value'] ?? null;
+                $w = is_numeric($raw) ? (float)$raw * (float)$def['scale'] : null;
+                $events[$ts] = ($w !== null && is_finite($w) && $w >= 0.0 && $w <= $absoluteMaxW) ? $w : null;
+            }
+            if ($events === []) { continue; }
+            ksort($events, SORT_NUMERIC);
+            $timestamps = array_keys($events);
+            $pos = 0;
+            $lastTs = null;
+            $lastPower = null;
+            for ($minute = 0; $minute < $minutes; ++$minute) {
+                $ts = $from + $minute * 60;
+                if ($ts < $sourceFrom || $ts >= $sourceUntil) { continue; }
+                while ($pos < count($timestamps) && $timestamps[$pos] <= $ts) {
+                    $lastTs = (int)$timestamps[$pos];
+                    $lastPower = $events[$lastTs];
+                    ++$pos;
+                }
+                if ($lastTs === null || $lastPower === null || $ts - $lastTs > $maxAgeSeconds) {
+                    continue;
+                }
+                if ((int)$def['priority'] > $winningPriority[$minute]) {
+                    $chosen[$minute] = $lastPower;
+                    $winningPriority[$minute] = (int)$def['priority'];
+                }
+            }
+        }
+        return $chosen;
+    }
+
+    private function applianceConfig(string $role): array
+    {
+        return [
+            'startW' => max(5, min(1000, $this->ReadPropertyInteger($role === 'WasherPower' ? 'WasherStartW' : 'DryerStartW'))),
+            'startHoldMinutes' => max(1, min(10, $this->ReadPropertyInteger('ApplianceStartHoldMinutes'))),
+            'stopIdleMinutes' => max(5, min(90, $this->ReadPropertyInteger('ApplianceIdleMinutes'))),
+            'minCycleMinutes' => max(1, min(120, $this->ReadPropertyInteger('ApplianceMinCycleMinutes'))),
+            'minCycleEnergyWh' => max(0, min(500, $this->ReadPropertyInteger('ApplianceMinCycleEnergyWh'))),
+            'maxCycleMinutes' => max(120, min(960, $this->ReadPropertyInteger('ApplianceMaxCycleMinutes'))),
+            'absoluteMaxW' => SEMArchivePlausibility::ruleFor($role, [])['max']
+        ];
+    }
+
+    public function GetApplianceProfile(): string
+    {
+        $state = json_decode($this->GetBuffer('ApplianceState'), true);
+        if (!is_array($state)) { return $this->json(['status' => 'not_started']); }
+        return $this->json([
+            'schemaVersion' => 1,
+            'status' => ($state['nextTs'] ?? 0) >= ($state['endTs'] ?? PHP_INT_MAX) ? 'completed' : 'partial',
+            'rangeStart' => $state['startTs'], 'processedUntil' => $state['nextTs'],
+            'targetEnd' => $state['endTs'], 'chunks' => $state['chunks'],
+            'rawSamplesRead' => $state['rawSamples'],
+            'washer' => SEMApplianceCycles::report($state['stats']['WasherPower']),
+            'dryer' => SEMApplianceCycles::report($state['stats']['DryerPower']),
+            'note' => 'Programmerkennung rein statistisch, mittlere kWh, Dauer und 15-Minuten-Lastform. Keine automatischen Waschzeit-Vorschlaege in dieser Version.'
+        ]);
+    }
+
+    public function ResetApplianceAnalysis(): string
+    {
+        $this->SetBuffer('ApplianceState', '');
+        $this->SetValue('ApplianceStatus', 'zurückgesetzt');
+        $this->SetValue('ApplianceSummary', '{}');
+        return $this->json(['status' => 'reset', 'note' => 'Nur erlernte Wasch-/Trockengänge zurückgesetzt; Archiv und allgemeine Verbrauchsprofile unverändert.']);
     }
 
     public function ProcessNext(): string

@@ -26,9 +26,9 @@ class IPSModuleStrict {
     protected function GetIDForIdent(string $ident): int {return match($ident){'ForecastStatus'=>991,'ForecastDiagnostic'=>992,'ForecastSnapshot'=>993};}
     public function testSet(string $key,mixed $value): void {$this->properties[$key]=$value;}
 }
-$GLOBALS['mockValues']=[101=>json_encode(['slots'=>[]]),102=>true,103=>1200.0,104=>60.0];
-$GLOBALS['mockVariables']=[101=>3,102=>0,103=>2,104=>2];
-$GLOBALS['mockUpdates']=[101=>time(),102=>time(),103=>time(),104=>time()];
+$GLOBALS['mockValues']=[101=>json_encode(['slots'=>[]]),102=>true,103=>1200.0,104=>60.0,105=>300.0,106=>70.0,107=>100.0];
+$GLOBALS['mockVariables']=[101=>3,102=>0,103=>2,104=>2,105=>2,106=>2,107=>2];
+$GLOBALS['mockUpdates']=[101=>time(),102=>time(),103=>time(),104=>time(),105=>time(),106=>time(),107=>time()];
 $GLOBALS['mockWritten']=[];
 function IPS_VariableExists(int $id): bool {return isset($GLOBALS['mockVariables'][$id]);}
 function IPS_GetVariable(int $id): array {return ['VariableType'=>$GLOBALS['mockVariables'][$id], 'VariableUpdated'=>$GLOBALS['mockUpdates'][$id]];}
@@ -48,6 +48,9 @@ $m->ApplyChanges();
 $m->testSet('PVForecastVariable',101);
 $m->testSet('PVValidVariable',102);
 $m->testSet('HousePowerVariable',103);
+$m->testSet('GridPowerVariable',105);
+$m->testSet('WasherPowerVariable',106);
+$m->testSet('DryerPowerVariable',107);
 $m->testSet('HouseMeasurementMode',1);
 $m->testSet('NoStationaryStorage',true);
 $now=time();
@@ -58,6 +61,11 @@ $GLOBALS['mockValues'][101]=json_encode(['slots'=>$hours]);
 $r=json_decode($m->Recalculate(),true);
 assert(in_array($r['status'],['partial','ok'],true));
 assert($m->testValue('ForecastStatus') === $r['status']);
+$measured=json_decode($m->testValue('CurrentPowerSnapshot'), true);
+assert(abs((float)$measured['houseTotalW'] - 1200.0) < .001);
+assert(abs((float)$measured['gridPowerW'] - 300.0) < .001);
+assert(abs((float)$measured['washerW'] - 70.0) < .001);
+assert(abs((float)$measured['dryerW'] - 100.0) < .001);
 $forecast=json_decode($m->GetForecast('smartcharge-main'),true);
 file_put_contents(sys_get_temp_dir().'/sem_test_forecast.json', json_encode($forecast));
 assert($forecast['schemaVersion']===1);

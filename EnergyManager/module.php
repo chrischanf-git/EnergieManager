@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.2.0 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.2.4 for IP-Symcon 9.1.
  * Read-only planning module. No RequestAction / SetValue of foreign variables.
  */
 class EnergyManager extends IPSModuleStrict
@@ -26,6 +26,11 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyInteger('BatterySocVariable', 0);
         $this->RegisterPropertyInteger('BatteryPowerVariable', 0);
         $this->RegisterPropertyInteger('GridPowerVariable', 0);
+        $this->RegisterPropertyFloat('GridPowerScale', 1.0);
+        $this->RegisterPropertyInteger('WasherPowerVariable', 0);
+        $this->RegisterPropertyInteger('DryerPowerVariable', 0);
+        $this->RegisterPropertyFloat('WasherPowerScale', 1.0);
+        $this->RegisterPropertyFloat('DryerPowerScale', 1.0);
         $this->RegisterPropertyInteger('WallboxPowerVariable', 0);
         $this->RegisterPropertyFloat('HousePowerScale', 1.0);
         $this->RegisterPropertyInteger('HouseMeasurementMode', 0);
@@ -85,6 +90,7 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterVariableString('ForecastStatus', 'Prognosestatus', '', 10);
         $this->RegisterVariableString('ForecastDiagnostic', 'Prognosediagnose (JSON)', '', 20);
         $this->RegisterVariableString('ForecastSnapshot', 'Stundenprognose (JSON)', '', 30);
+        $this->RegisterVariableString('CurrentPowerSnapshot', 'Aktuelle Haus-, Netz- und Geräteleistungen (JSON)', '', 40);
     }
 
     public function ApplyChanges(): void
@@ -97,7 +103,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.2.0 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.2.4 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -116,8 +122,8 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'Label', 'caption' => 'PV-Prognose hat bereits forecast_power_w in Watt: Faktor 1. Nur ändern, wenn die Quelle tatsächlich eine andere Einheit verwendet.']
             ]],
             ['type' => 'ExpansionPanel', 'caption' => '3. Elektrische Hausleistung und Messpunkt', 'items' => [
-                ['type' => 'Label', 'caption' => 'Gesucht ist die AKTUELLE ELEKTRISCHE LEISTUNG aller Hausverbraucher (W oder kW), keine Energie in kWh. NICHT "Kostal Leistung Gesamt" wählen, falls dies die PV-Erzeugung ist. NICHT die Netzbezugsleistung als Hausverbrauch wählen. Für die lernende Prognose muss dieser Leistungswert archiviert sein.'],
-                ['type' => 'SelectVariable', 'name' => 'HousePowerVariable', 'caption' => 'Gemessene Hausverbrauchsleistung, W oder kW (Pflicht)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'Label', 'caption' => 'HAUSLEISTUNG bedeutet die aktuelle GESAMTE elektrische Leistung ALLER Hausverbraucher in W oder kW – einschliesslich Waschmaschine und Trockner. Diese Einzelgeräte werden separat analysiert, aber NICHT zur Hausleistung hinzuaddiert. Beispiel: Kostal / Aktueller Gesamtverbrauch (ID 25505). NICHT PV-Leistung oder Netzbezugsleistung wählen. Für die Prognose sollte der Gesamtverbrauch archiviert sein.'],
+                ['type' => 'SelectVariable', 'name' => 'HousePowerVariable', 'caption' => 'HAUSLEISTUNG – aktuelle Gesamt-Verbrauchsleistung, W/kW (Pflicht)', 'validVariableTypes' => [1, 2]],
                 ['type' => 'NumberSpinner', 'name' => 'HousePowerScale', 'caption' => 'Hausleistung umrechnen: W = 1, kW = 1000', 'digits' => 3],
                 ['type' => 'Label', 'caption' => 'Die Messpunkt-Abgrenzung entscheidet, welche Lasten aus historischen Hauswerten herausgerechnet werden dürfen. Ungeprüft bedeutet aus Sicherheitsgründen KEIN freigegebenes PV-Budget. Modus 2 nur wählen, wenn die WALLBOX-LEISTUNG zusätzlich separat ARCHIVIERT wird und der Hauswert keine Speicherladung enthält.'],
                 ['type' => 'Select', 'name' => 'HouseMeasurementMode', 'caption' => 'Welche Verbraucher enthält die Hausleistung? (Pflicht)', 'options' => [
@@ -127,8 +133,14 @@ class EnergyManager extends IPSModuleStrict
                 ]],
                 ['type' => 'NumberSpinner', 'name' => 'HistoryDays', 'caption' => 'Hausverbrauch aus den letzten ... Archivtagen lernen', 'minimum' => 2, 'maximum' => 90],
                 ['type' => 'NumberSpinner', 'name' => 'FallbackHouseW', 'caption' => 'Ersatz-Grundlast nur ohne Archiv (W; -1 = gesperrt)', 'minimum' => -1],
-                ['type' => 'Label', 'caption' => 'Die folgenden Werte dienen in v0.1 NUR der Diagnose. Netzleistung: Vorzeichen kann Bezug oder Einspeisung bedeuten. Wallboxleistung: aktuelle echte Ladeleistung, nicht Sollstrom in Ampere oder Ladeenergie in kWh. Für Messpunkt-Modus 2 muss die Wallboxleistung archiviert sein.'],
-                ['type' => 'SelectVariable', 'name' => 'GridPowerVariable', 'caption' => 'Aktuelle Netzleistung, Bezug/Einspeisung (Diagnose)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'Label', 'caption' => 'NETZBEZUG ist ein SEPARATER Messwert: aktuelle elektrische Netzbezugsleistung, nicht Gesamtverbrauch und nicht Netzenergie in kWh. Bei beidseitiger Netzleistung bedeutet + normalerweise Bezug und - Einspeisung (sonst Faktor -1). Waschmaschine und Trockner werden nur als separate Unterverbraucher erfasst. Wallbox-Istleistung ist ebenfalls getrennt (für Modus 2 archivieren).'],
+                ['type' => 'SelectVariable', 'name' => 'GridPowerVariable', 'caption' => 'NETZBEZUG / Netzleistung aktuell in W (+ Bezug, - Einspeisung)', 'validVariableTypes' => [1, 2]],
+                ['type' => 'NumberSpinner', 'name' => 'GridPowerScale', 'caption' => 'Netzleistung: Faktor auf Watt, ggf. -1 bei umgekehrtem Vorzeichen', 'digits' => 3],
+                ['type' => 'Label', 'caption' => 'WASCHEN/TROCKNEN: Echte elektrische Leistungsvariablen in W auswählen, z. B. Zwischenstecker-Leistung. Keine Energiezähler in kWh und keine Bool-Ein/Aus-Variable. Für historische Programmauswertung dieselben IDs im EnergyAnalyzer zuordnen. Diese Einzelwerte werden NICHT zum gesamten Hausverbrauch addiert.'],
+                ['type' => 'SelectVariable', 'name' => 'WasherPowerVariable', 'caption' => 'Waschmaschine – aktuelle elektrische IST-Leistung in W', 'validVariableTypes' => [1, 2]],
+                ['type' => 'NumberSpinner', 'name' => 'WasherPowerScale', 'caption' => 'Waschmaschine – Faktor auf Watt (W=1; kW=1000)', 'digits' => 3],
+                ['type' => 'SelectVariable', 'name' => 'DryerPowerVariable', 'caption' => 'Trockner – aktuelle elektrische IST-Leistung in W', 'validVariableTypes' => [1, 2]],
+                ['type' => 'NumberSpinner', 'name' => 'DryerPowerScale', 'caption' => 'Trockner – Faktor auf Watt (W=1; kW=1000)', 'digits' => 3],
                 ['type' => 'SelectVariable', 'name' => 'WallboxPowerVariable', 'caption' => 'Aktuelle Wallbox-Leistung in W (bei Modus 2 auch Archiv)', 'validVariableTypes' => [1, 2]]
             ]],
             ['type' => 'ExpansionPanel', 'caption' => '4. Wärmepumpe, Warmwasser und Heizkreis', 'items' => [
@@ -280,6 +292,14 @@ class EnergyManager extends IPSModuleStrict
             $this->SetBuffer('Snapshot', $payload);
             $this->SetBuffer('Diagnostics', $this->json($diag));
             $this->SetValue('ForecastSnapshot', $payload);
+            $this->SetValue('CurrentPowerSnapshot', $this->json([
+                'measuredAt' => $started,
+                'houseTotalW' => $diag['houseTotalCurrentW'] ?? null,
+                'gridPowerW' => $diag['gridW'] ?? null,
+                'washerW' => $diag['washerW'] ?? null,
+                'dryerW' => $diag['dryerW'] ?? null,
+                'note' => 'Hausleistung = gesamter aktueller Verbrauch; separate Geräte sind darin enthalten und werden nicht erneut addiert.'
+            ]));
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastStatus', (string) $snapshot['status']);
             return $this->json(['status' => $snapshot['status'], 'slots' => count($snapshot['slots']), 'issues' => $snapshot['issues']]);
@@ -291,6 +311,7 @@ class EnergyManager extends IPSModuleStrict
             $this->SetValue('ForecastStatus', 'error');
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastSnapshot', $this->json($this->unavailable('smartcharge-main', 'calculation_failed')));
+            $this->SetValue('CurrentPowerSnapshot', $this->json(['measuredAt' => time(), 'status' => 'unavailable', 'reason' => 'calculation_failed']));
             return $this->json($diag);
         }
     }
@@ -560,7 +581,10 @@ class EnergyManager extends IPSModuleStrict
                 'id' => $g['id'], 'enabled' => $g['enabled'], 'soc' => $g['soc'],
                 'powerW' => $g['powerW'], 'capacityKWh' => $g['capacityKWh'],
                 'maxChargeW' => $g['maxChargeW']], $storageGroups),
-            'gridW' => $this->numberValue($this->ReadPropertyInteger('GridPowerVariable')),
+            'houseTotalCurrentW' => $this->numberValue($this->ReadPropertyInteger('HousePowerVariable'), $this->ReadPropertyFloat('HousePowerScale')),
+            'gridW' => $this->numberValue($this->ReadPropertyInteger('GridPowerVariable'), $this->ReadPropertyFloat('GridPowerScale')),
+            'washerW' => $this->numberValue($this->ReadPropertyInteger('WasherPowerVariable'), $this->ReadPropertyFloat('WasherPowerScale')),
+            'dryerW' => $this->numberValue($this->ReadPropertyInteger('DryerPowerVariable'), $this->ReadPropertyFloat('DryerPowerScale')),
             'wallboxW' => $this->numberValue($this->ReadPropertyInteger('WallboxPowerVariable')),
             'storagePowerW' => $this->numberValue($this->ReadPropertyInteger('BatteryPowerVariable')),
             'ecoflowTelemetry' => $ecoflowTelemetry
@@ -875,7 +899,10 @@ class EnergyManager extends IPSModuleStrict
         }
         // Suggestions for numeric sources are deliberately NOT auto-adopted: power scope / sign may differ.
         $keywords = [
-            'HousePowerVariable' => ['hausverbrauch', 'house consumption', 'hausleistung'],
+            'HousePowerVariable' => ['hausverbrauch', 'house consumption', 'hausleistung', 'gesamtverbrauch'],
+            'GridPowerVariable' => ['netzbezug', 'netzentnahme', 'netzleistung'],
+            'WasherPowerVariable' => ['waschmaschine leistung', 'waschmaschine power'],
+            'DryerPowerVariable' => ['trockner leistung', 'trockner power'],
             'BatterySocVariable' => ['speicher soc', 'battery soc', 'akku soc'],
             'OutsideTemperatureVariable' => ['außentemperatur', 'aussentemperatur'],
             'HotWaterTemperatureVariable' => ['warmwassertemperatur', 'warmwasser ist'],
