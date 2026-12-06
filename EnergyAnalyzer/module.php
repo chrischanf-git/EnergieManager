@@ -3,12 +3,17 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.2.1 – archive source discovery and historical profiler.
- * Processes one calendar-independent chunk per call, stores aggregates only.
+ * EnergyAnalyzer 0.2.3 – plausible and robust multi-source archive analysis.
+ * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
+require_once __DIR__ . '/libs/Plausibility.php';
+
 class EnergyAnalyzer extends IPSModuleStrict
 {
+    private const PRIMARY_PRIORITY = 100;
+    private const MAX_ADDITIONAL_SOURCES = 60;
+    private const MAX_SOURCES_PER_ROLE = 9;
     private const ARCHIVE_MODULE = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
     private const ROLES = [
         'HousePower' => 'Hausleistung W',
@@ -36,6 +41,13 @@ class EnergyAnalyzer extends IPSModuleStrict
             $this->RegisterPropertyInteger($role . 'Variable', 0);
             $this->RegisterPropertyFloat($role . 'Scale', in_array($role, ['HotWaterC', 'HotWaterTargetC', 'FlowC', 'ReturnC'], true) ? 0.1 : 1.0);
         }
+        // Additional historical replacements, stored separately from the legacy single-ID settings.
+        $this->RegisterPropertyString('AdditionalArchivedSources', '[]');
+        $this->RegisterPropertyBoolean('EnableQualityFiltering', true);
+        $this->RegisterPropertyBoolean('EnableRawCorrections', true);
+        $this->RegisterPropertyInteger('MaxRawChecksPerStep', 16);
+        $this->RegisterPropertyInteger('MinRawCoveragePercent', 80);
+        $this->RegisterPropertyString('PlausibilityOverrides', '[]');
         $this->RegisterTimer('ContinueAnalysis', 0, 'SEA_ProcessNext($_IPS["TARGET"]);');
         $this->RegisterVariableString('AnalysisStatus', 'Archiv-Analyse Status', '', 10);
         $this->RegisterVariableString('AnalysisSummary', 'Archiv-Analyse Ergebnis (JSON)', '', 20);
@@ -51,128 +63,346 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.2.1: Archivdaten und historische Quellen finden; rein LESEND. Speichert nur kompakte Monats-/Wochentags-/Stundenprofile. Noch kein Wärmepumpen-Laufzeitmodell.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.2.3: Historische Variablen zusammenfuehren und Messausreisser aussortieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
-            ['type' => 'CheckBox', 'name' => 'AutoContinue', 'caption' => 'Analyse regelmäßig im Hintergrund fortsetzen (Standard AUS)'],
+            ['type' => 'CheckBox', 'name' => 'AutoContinue', 'caption' => 'Archivabschnitte regelmäßig weiterverarbeiten (Standard AUS)'],
             ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Abstand zwischen zwei Analyseschritten (Minuten)', 'minimum' => 5, 'maximum' => 120],
-            ['type' => 'Label', 'caption' => 'Quellen: Messwerte mit Aggregation STANDARD (nicht ZÄHLER). Der aktuelle Logging-Status AUS bedeutet nicht, dass alte Archivdaten fehlen. Mit Archiv-Kandidaten suchen die historisch verwendeten Variablen-IDs finden; Vorschläge manuell prüfen und auswählen. Nach einer Änderung der Zuordnung/Skalierung Analyse zurücksetzen.'],
+            ['type' => 'Label', 'caption' => 'AKTUELLE / BEVORZUGTE VARIABLE: Die bisherigen Felder bleiben bestehen, sind aber NICHT die einzige Datenquelle. Für frühere IDs im Bereich Zusatzquellen unten weitere Archivvariablen zuordnen. Gleiche Messgröße wird niemals addiert.'],
         ];
         foreach (self::ROLES as $role => $label) {
-            $elements[] = ['type' => 'SelectVariable', 'name' => $role . 'Variable', 'caption' => $label . ' – Messvariable', 'validVariableTypes' => [1,2]];
-            $elements[] = ['type' => 'NumberSpinner', 'name' => $role . 'Scale', 'caption' => $label . ' – Rohwertfaktor (z. B. KNX 0,1; kW 1000)', 'digits' => 3];
+            $elements[] = ['type' => 'SelectVariable', 'name' => $role . 'Variable', 'caption' => $label . ' - bevorzugte Variable (Priorität 100)', 'validVariableTypes' => [1, 2]];
+            $elements[] = ['type' => 'NumberSpinner', 'name' => $role . 'Scale', 'caption' => $label . ' - Rohwertfaktor (z. B. KNX 0,1; Werte schon in Grad C = 1)', 'digits' => 3];
         }
+        $roleOptions = [];
+        foreach (self::ROLES as $role => $label) {
+            $roleOptions[] = ['caption' => $label, 'value' => $role];
+        }
+        $elements[] = ['type' => 'Label', 'caption' => 'ZUSÄTZLICHE HISTORISCHE VARIABLEN: Über „Hinzufügen“ alte/neue IDs derselben Messgröße ergänzen (bis 60 insgesamt, maximal 8 Zusatzvariablen je Messgröße). Zeitraum leer = Archivabdeckung automatisch. Datum YYYY-MM-DD, Bis ist einschließlich. Pro Stunde wird genau EINE gültige Variable benutzt; höhere Priorität gewinnt (Hauptvariable = 100; Zusatz standardmaessig 50). Andere IDs fuellen zeitliche Lücken. Quelle nie für unterschiedliche Messpunkte verwenden.'];
+        $elements[] = [
+            'type' => 'List',
+            'name' => 'AdditionalArchivedSources',
+            'caption' => 'Weitere Archivvariablen je Messgröße (z. B. alte Variablen-ID vor einem Wechsel)',
+            'rowCount' => 7,
+            'add' => true,
+            'delete' => true,
+            'columns' => [
+                ['name' => 'role', 'caption' => 'Messgröße', 'width' => '165px', 'add' => 'HousePower', 'edit' => ['type' => 'Select', 'options' => $roleOptions]],
+                ['name' => 'variableId', 'caption' => 'Historische Variable', 'width' => 'auto', 'add' => 0, 'edit' => ['type' => 'SelectVariable', 'validVariableTypes' => [1, 2]]],
+                ['name' => 'scale', 'caption' => 'Faktor', 'width' => '75px', 'add' => 1.0, 'edit' => ['type' => 'NumberSpinner', 'digits' => 3]],
+                ['name' => 'priority', 'caption' => 'Priorität', 'width' => '88px', 'add' => 50, 'edit' => ['type' => 'NumberSpinner', 'minimum' => 1, 'maximum' => 999]],
+                ['name' => 'fromDate', 'caption' => 'Ab (inkl.)', 'width' => '115px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox', 'validate' => '^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$']],
+                ['name' => 'toDate', 'caption' => 'Bis (inkl.)', 'width' => '115px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox', 'validate' => '^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$']]
+            ]
+        ];
+        $elements[] = ['type' => 'Label', 'caption' => 'PLAUSIBILITAET: Messausreisser ausschliessen. Zuerst werden Stundenmittel sowie Archiv-Minimum und -Maximum geprueft. Verdächtige Stunden werden anhand einzelner archivierter Werte nachgerechnet; einzelne unplausible Werte zählen dabei nicht. Bei zu wenig verwertbaren Daten bleibt die Stunde leer. Normale Lastspruenge (z. B. Waermepumpe) sollen erhalten bleiben.'];
+        $elements[] = ['type' => 'CheckBox', 'name' => 'EnableQualityFiltering', 'caption' => 'Plausibilitaetspruefung der Archivwerte aktivieren (empfohlen: AN)'];
+        $elements[] = ['type' => 'CheckBox', 'name' => 'EnableRawCorrections', 'caption' => 'Verdaechtige Stunden aus Rohdaten neu berechnen (empfohlen: AN)'];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'MaxRawChecksPerStep', 'caption' => 'Maximal gepruefte Rohdaten-Stunden je Analyseschritt (SymBox-Schonung; Rest wird verworfen)', 'minimum' => 1, 'maximum' => 60];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'MinRawCoveragePercent', 'caption' => 'Mindestanteil gueltiger Rohdaten je gepruefter Stunde (%)', 'minimum' => 50, 'maximum' => 100];
+        $elements[] = ['type' => 'Label', 'caption' => 'Standardgrenzen sind bewusst grosszuegig (z. B. Aussentemperatur -55...65 C, Warmwasser 10...90 C, SoC 0...100 %, Hausleistung 0...30000 W). Abweichende Grenzen oder Ausreisser-Schwellen optional unten eintragen. 0 bei Sprung/Spannweite deaktiviert die jeweilige Pruefung. ACHTUNG: zu enge Grenzen koennen reale Heiz- oder Ladeereignisse ausschliessen.'];
+        $elements[] = [
+            'type' => 'List',
+            'name' => 'PlausibilityOverrides',
+            'caption' => 'Optionale Grenzwerte pro Messgroesse (leer = konservative Standardwerte)',
+            'rowCount' => 4, 'add' => true, 'delete' => true,
+            'columns' => [
+                ['name' => 'role', 'caption' => 'Messgroesse', 'width' => '165px', 'add' => 'OutsideC', 'edit' => ['type' => 'Select', 'options' => $roleOptions]],
+                ['name' => 'min', 'caption' => 'Min', 'width' => '85px', 'add' => -50, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2]],
+                ['name' => 'max', 'caption' => 'Max', 'width' => '85px', 'add' => 60, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2]],
+                ['name' => 'hourSpike', 'caption' => 'Stunden-Sprung', 'width' => '105px', 'add' => 12, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2]],
+                ['name' => 'rawSpike', 'caption' => 'Rohwert-Sprung', 'width' => '108px', 'add' => 9, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2]],
+                ['name' => 'hourSpread', 'caption' => 'Stunden-Spannweite', 'width' => '120px', 'add' => 20, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2]]
+            ]
+        ];
+        $elements[] = ['type' => 'Label', 'caption' => 'Qualitaetsbericht: rejectedHours, correctedHours, rejectedRawSamples und rejectedExamples in SEA_GetProfile bzw. Analyseergebnis. Keine Originaldaten werden geloescht. Bei Parameterwechsel: Analyse zuruecksetzen und neu verarbeiten.'];
+        $elements[] = ['type' => 'Label', 'caption' => 'ACHTUNG: Änderungen an Variablen, Skalierungen, Grenzwerten oder Zeiträumen erfordern „Analyse zurücksetzen“. Historische Daten bleiben unverändert. Archivkandidaten werden nur vorgeschlagen, nicht automatisch übernommen.'];
         $actions = [
-            ['type' => 'Button', 'caption' => 'Archivquellen prüfen (inkl. historischer Daten)', 'onClick' => 'echo SEA_CheckSources($id);'],
+            ['type' => 'Button', 'caption' => 'Archivquellen prüfen (alle zugeordneten IDs)', 'onClick' => 'echo SEA_CheckSources($id);'],
             ['type' => 'Button', 'caption' => 'Archiv-Kandidaten für fehlende Quellen suchen', 'onClick' => 'echo SEA_FindArchiveCandidates($id);'],
+            ['type' => 'Button', 'caption' => 'Alternative Archiv-IDs für ALLE Messgrößen finden', 'onClick' => 'echo SEA_FindArchiveAlternatives($id);'],
             ['type' => 'Button', 'caption' => 'Nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessNext($id);'],
             ['type' => 'Button', 'caption' => 'Ergebnis anzeigen', 'onClick' => 'echo SEA_GetProfile($id);'],
-            ['type' => 'Button', 'caption' => 'Analyse zurücksetzen (Bestätigung durch Klick)', 'onClick' => 'echo SEA_ResetAnalysis($id);']
+            ['type' => 'Button', 'caption' => 'Plausibilitaetsbericht anzeigen', 'onClick' => 'echo SEA_GetQualityReport($id);'],
+            ['type' => 'Button', 'caption' => 'Analyse zurücksetzen', 'confirm' => 'Bisherige gelernte Profile zurücksetzen? Die Archivdaten bleiben unberührt.', 'onClick' => 'echo SEA_ResetAnalysis($id);']
         ];
-        return json_encode(['elements'=>$elements,'actions'=>$actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 
     /**
-     * Read-only source validation. LoggingStatus tells whether NEW values are recorded,
-     * not whether historical values exist. An inactive source may be usable for training.
-     * We never change archive logging settings or source assignments automatically.
+     * Multiple time-bounded archive sources can represent one physical measurement role.
+     * A primary legacy field retains precedence (priority=100).  Additional rows may
+     * override it via a higher explicit priority.  No archive record is ever modified.
+     * @return array<string,array<int,array<string,mixed>>>
      */
+    private function configuredSources(): array
+    {
+        $groups = [];
+        foreach (self::ROLES as $role => $_) {
+            $groups[$role] = [];
+            $id = $this->ReadPropertyInteger($role . 'Variable');
+            if ($id > 0) {
+                $scale = $this->ReadPropertyFloat($role . 'Scale');
+                $this->validateScale($scale, $role . ' - Hauptvariable');
+                $groups[$role][] = [
+                    'id' => $id, 'scale' => $scale, 'priority' => self::PRIMARY_PRIORITY,
+                    'fromTs' => 0, 'toTs' => PHP_INT_MAX, 'fromDate' => '', 'toDate' => '',
+                    'origin' => 'primary'
+                ];
+            }
+        }
+        $text = trim($this->ReadPropertyString('AdditionalArchivedSources'));
+        if ($text === '') { return $groups; }
+        $list = json_decode($text, true);
+        if (!is_array($list) || !array_is_list($list)) {
+            throw new InvalidArgumentException('AdditionalArchivedSources muss eine JSON-Liste sein.');
+        }
+        if (count($list) > self::MAX_ADDITIONAL_SOURCES) {
+            throw new InvalidArgumentException('Maximal ' . self::MAX_ADDITIONAL_SOURCES . ' Zusatzvariablen erlaubt.');
+        }
+        foreach ($list as $i => $entry) {
+            if (!is_array($entry)) { throw new InvalidArgumentException('Zusätzliche Quelle #' . ($i + 1) . ': ungültige Zeile.'); }
+            $role = (string)($entry['role'] ?? '');
+            if (!array_key_exists($role, self::ROLES)) {
+                throw new InvalidArgumentException('Zusätzliche Quelle #' . ($i + 1) . ': unbekannte Messgröße ' . $role);
+            }
+            $id = (int)($entry['variableId'] ?? 0);
+            if ($id <= 0) { throw new InvalidArgumentException('Zusatzquelle #' . ($i + 1) . ': Variable auswaehlen.'); }
+            $scale = $entry['scale'] ?? 1.0;
+            if (!is_numeric($scale)) { throw new InvalidArgumentException('Zusatzquelle #' . ($i + 1) . ': Faktor ist keine Zahl.'); }
+            $scale = (float)$scale;
+            $this->validateScale($scale, 'Zusatzquelle #' . ($i + 1));
+            $priority = (int)($entry['priority'] ?? 50);
+            if ($priority < 1 || $priority > 999) { throw new InvalidArgumentException('Zusatzquelle #' . ($i + 1) . ': Priorität 1 bis 999.'); }
+            $fromDate = trim((string)($entry['fromDate'] ?? ''));
+            $toDate = trim((string)($entry['toDate'] ?? ''));
+            $fromTs = $this->dateBoundary($fromDate, false);
+            $toTs = $this->dateBoundary($toDate, true);
+            if ($fromTs >= $toTs) { throw new InvalidArgumentException('Zusatzquelle #' . ($i + 1) . ': Bis muss nach Ab liegen.'); }
+            foreach ($groups[$role] as $chosen) {
+                if ($chosen['id'] === $id) {
+                    throw new InvalidArgumentException('ID ' . $id . ' bei ' . $role . ' mehrfach zugeordnet. Jede ID pro Messgröße nur einmal eintragen.');
+                }
+            }
+            if (count($groups[$role]) >= self::MAX_SOURCES_PER_ROLE) {
+                throw new InvalidArgumentException($role . ': maximal ' . self::MAX_SOURCES_PER_ROLE . ' Quellen einschließlich Hauptvariable.');
+            }
+            $groups[$role][] = [
+                'id' => $id, 'scale' => $scale, 'priority' => $priority,
+                'fromTs' => $fromTs, 'toTs' => $toTs,
+                'fromDate' => $fromDate, 'toDate' => $toDate,
+                'origin' => 'additional'
+            ];
+        }
+        return $groups;
+    }
+
+    /** @return array<string,array<string,float>> */
+    private function plausibilityRules(): array
+    {
+        $text = trim($this->ReadPropertyString('PlausibilityOverrides'));
+        if ($text === '') { return []; }
+        $list = json_decode($text, true);
+        if (!is_array($list) || !array_is_list($list) || count($list) > count(self::ROLES)) {
+            throw new InvalidArgumentException('PlausibilityOverrides: Liste mit maximal einer Zeile pro Messgroesse erwartet.');
+        }
+        $rules = [];
+        foreach ($list as $i => $entry) {
+            if (!is_array($entry)) { throw new InvalidArgumentException('Plausibilitaetszeile #' . ($i + 1) . ' ungueltig.'); }
+            $role = (string)($entry['role'] ?? '');
+            if (!isset(self::ROLES[$role]) || isset($rules[$role])) {
+                throw new InvalidArgumentException('Plausibilitaet: Messgroesse unbekannt oder mehrfach: ' . $role);
+            }
+            $rule = [];
+            foreach (['min', 'max', 'hourSpike', 'rawSpike', 'hourSpread'] as $name) {
+                $raw = $entry[$name] ?? null;
+                if (!is_numeric($raw) || !is_finite((float)$raw)) {
+                    throw new InvalidArgumentException('Plausibilitaet ' . $role . ': ' . $name . ' muss eine endliche Zahl sein.');
+                }
+                $rule[$name] = (float)$raw;
+            }
+            if ($rule['min'] >= $rule['max'] || $rule['hourSpike'] < 0 || $rule['rawSpike'] < 0 || $rule['hourSpread'] < 0) {
+                throw new InvalidArgumentException('Plausibilitaet ' . $role . ': Max > Min und Schwellen >= 0 erforderlich.');
+            }
+            $rules[$role] = $rule;
+        }
+        return $rules;
+    }
+
+    /** Query only a single suspicious hour, never an entire historic raw archive. */
+    private function verifyRawHour(int $archive, int $id, int $hourTs, float $scale, array $rule, int $minCoverage): array
+    {
+        if (!function_exists('AC_GetLoggedValues')) {
+            return ['ok' => false, 'reason' => 'raw_api_unavailable', 'invalidRaw' => 0];
+        }
+        try {
+            // Per-hour raw queries still have a 10,000 record hard limit in Symcon.
+            $rows = AC_GetLoggedValues($archive, $id, $hourTs, $hourTs + 3599, 0);
+            if (!is_array($rows)) { return ['ok' => false, 'reason' => 'raw_response_invalid', 'invalidRaw' => 0]; }
+            if (count($rows) >= 10000) { return ['ok' => false, 'reason' => 'raw_truncated_10000', 'invalidRaw' => 0]; }
+            $before = AC_GetLoggedValues($archive, $id, 0, $hourTs - 1, 1);
+            if (!is_array($before)) { $before = []; }
+            return SEMArchivePlausibility::rebuildHour($rows, $before, $hourTs, $scale, $rule, $minCoverage);
+        } catch (Throwable $e) {
+            return ['ok' => false, 'reason' => 'raw_archive_read_failed', 'invalidRaw' => 0];
+        }
+    }
+
+    private function validateScale(float $scale, string $label): void
+    {
+        if (!is_finite($scale) || abs($scale) < 0.00000001 || abs($scale) > 1000000) {
+            throw new InvalidArgumentException($label . ': Skalierungsfaktor muss ungleich 0 und endlich sein.');
+        }
+    }
+
+    private function dateBoundary(string $date, bool $isEnd): int
+    {
+        if ($date === '') { return $isEnd ? PHP_INT_MAX : 0; }
+        $result = DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if (!$result || $result->format('Y-m-d') !== $date) {
+            throw new InvalidArgumentException('Ungültiges Datum: ' . $date . ' (erwartet YYYY-MM-DD).');
+        }
+        return $isEnd ? $result->modify('+1 day')->getTimestamp() : $result->getTimestamp();
+    }
+
+    /** Detailed archive metadata for one selected ID. */
+    private function inspectSource(int $archive, array $index, array $def, int $windowStart, int $now, string $roleName): array
+    {
+        $id = (int)$def['id'];
+        $exists = IPS_VariableExists($id);
+        $meta = $index[$id] ?? [];
+        $first = (int)($meta['FirstTime'] ?? 0);
+        $last = (int)($meta['LastTime'] ?? 0);
+        $records = max(0, (int)($meta['RecordCount'] ?? 0));
+        $hasHistory = $records > 0 || ($first > 0 && $last >= $first);
+        $inWindow = $hasHistory && $first <= $now && $last >= $windowStart
+            && $last >= (int)$def['fromTs'] && $first < (int)$def['toTs'];
+        $info = [
+            'id' => $id, 'role' => $roleName,
+            'name' => $exists ? IPS_GetName($id) : null,
+            'path' => $exists ? $this->objectPath($id) : null,
+            'exists' => $exists, 'archiveLogged' => false,
+            'aggregationType' => null,
+            'historicalRecordCount' => $records,
+            'firstArchiveTs' => $first > 0 ? $first : null,
+            'lastArchiveTs' => $last > 0 ? $last : null,
+            'hasHistory' => $hasHistory, 'historyInSelectedPeriod' => $inWindow,
+            'usable' => false,
+            'origin' => $def['origin'], 'scale' => $def['scale'],
+            'priority' => $def['priority'], 'fromDate' => $def['fromDate'],
+            'toDate' => $def['toDate']
+        ];
+        if ($archive <= 0 || !$exists) { return $info; }
+        try {
+            $logged = AC_GetLoggingStatus($archive, $id);
+            $type = AC_GetAggregationType($archive, $id);
+            $info['archiveLogged'] = $logged;
+            $info['aggregationType'] = $type;
+            $info['usable'] = ($type === 0) && ($logged || $inWindow);
+            if ($type === 1) {
+                $info['note'] = 'counter_not_standard_measurement';
+            } elseif (!$logged && $inWindow) {
+                $info['note'] = 'historical_data_available_but_no_new_logging';
+            } elseif (!$logged && $hasHistory) {
+                $info['note'] = 'history_outside_selected_period';
+            } elseif (!$logged) {
+                $info['note'] = 'no_historical_data_and_logging_off';
+            } elseif (!$hasHistory) {
+                $info['note'] = 'logging_on_but_no_history_confirmed';
+            }
+        } catch (Throwable $e) {
+            $info['error'] = $e->getMessage();
+        }
+        return $info;
+    }
+
+    /** Read-only validation of all old and new IDs; preserves the familiar sources[role] keys. */
     public function CheckSources(): string
     {
         $archive = $this->archive();
         $index = [];
         $indexError = null;
         if ($archive > 0) {
-            try {
-                $index = $this->archiveIndex($archive);
-            } catch (Throwable $e) {
-                $indexError = $e->getMessage();
-            }
+            try { $index = $this->archiveIndex($archive); }
+            catch (Throwable $e) { $indexError = $e->getMessage(); }
         }
         $now = time();
         $windowStart = strtotime('-' . max(1, min(10, $this->ReadPropertyInteger('HistoryYears'))) . ' years', $now);
         if ($windowStart === false) { $windowStart = $now - 365 * 86400; }
-        $out = [];
-        foreach (self::ROLES as $role => $roleName) {
-            $id = $this->ReadPropertyInteger($role . 'Variable');
-            if ($id === 0) { continue; }
-            $exists = IPS_VariableExists($id);
-            $meta = $index[$id] ?? [];
-            $first = (int)($meta['FirstTime'] ?? 0);
-            $last = (int)($meta['LastTime'] ?? 0);
-            $records = max(0, (int)($meta['RecordCount'] ?? 0));
-            $hasHistory = $records > 0 || ($first > 0 && $last >= $first);
-            $inWindow = $hasHistory && $first <= $now && $last >= $windowStart;
-            $info = [
-                'id' => $id,
-                'role' => $roleName,
-                'name' => $exists ? IPS_GetName($id) : null,
-                'path' => $exists ? $this->objectPath($id) : null,
-                'exists' => $exists,
-                'archiveLogged' => false, // preserved for compatibility: currently active!
-                'aggregationType' => null,
-                'historicalRecordCount' => $records,
-                'firstArchiveTs' => $first > 0 ? $first : null,
-                'lastArchiveTs' => $last > 0 ? $last : null,
-                'hasHistory' => $hasHistory,
-                'historyInSelectedPeriod' => $inWindow,
-                'usable' => false
-            ];
-            if ($archive <= 0 || !$exists) { $out[$role] = $info; continue; }
-            try {
-                $logged = AC_GetLoggingStatus($archive, $id);
-                $type = AC_GetAggregationType($archive, $id);
-                $info['archiveLogged'] = $logged;
-                $info['aggregationType'] = $type;
-                $info['usable'] = ($type === 0) && ($logged || $inWindow);
-                if ($type === 1) {
-                    $info['note'] = 'counter_not_standard_measurement';
-                } elseif (!$logged && $inWindow) {
-                    $info['note'] = 'historical_data_available_but_no_new_logging';
-                } elseif (!$logged && $hasHistory) {
-                    $info['note'] = 'history_outside_selected_period';
-                } elseif (!$logged) {
-                    $info['note'] = 'no_historical_data_and_logging_off';
-                } elseif (!$hasHistory) {
-                    $info['note'] = 'logging_on_but_no_history_confirmed';
-                }
-            } catch (Throwable $e) {
-                $info['error'] = $e->getMessage();
-            }
-            $out[$role] = $info;
+        try { $definitions = $this->configuredSources(); }
+        catch (Throwable $e) {
+            return $this->json([
+                'archiveInstance' => $archive, 'analysisWindowStart' => $windowStart,
+                'indexedArchiveVariables' => count($index),
+                'sourceConfigurationError' => $e->getMessage(), 'sources' => []
+            ]);
         }
-        $report = ['archiveInstance' => $archive, 'analysisWindowStart' => $windowStart,
-            'indexedArchiveVariables' => count($index), 'sources' => $out];
+        $out = [];
+        foreach ($definitions as $role => $defs) {
+            if ($defs === []) { continue; }
+            $details = [];
+            $firstDates = [];
+            $lastDates = [];
+            foreach ($defs as $def) {
+                $info = $this->inspectSource($archive, $index, $def, $windowStart, $now, self::ROLES[$role]);
+                $details[] = $info;
+                if ($info['firstArchiveTs'] !== null) { $firstDates[] = $info['firstArchiveTs']; }
+                if ($info['lastArchiveTs'] !== null) { $lastDates[] = $info['lastArchiveTs']; }
+            }
+            $summary = $details[0]; // primary if present, otherwise first additional entry
+            $summary['usable'] = count(array_filter($details, static fn(array $d): bool => $d['usable'])) > 0;
+            $summary['hasHistory'] = count($firstDates) > 0;
+            $summary['historyInSelectedPeriod'] = count(array_filter($details, static fn(array $d): bool => $d['historyInSelectedPeriod'])) > 0;
+            $summary['sourceCount'] = count($details);
+            $summary['selectedVariables'] = $details;
+            $summary['combinedFirstArchiveTs'] = $firstDates === [] ? null : min($firstDates);
+            $summary['combinedLastArchiveTs'] = $lastDates === [] ? null : max($lastDates);
+            $out[$role] = $summary;
+        }
+        $report = [
+            'archiveInstance' => $archive, 'analysisWindowStart' => $windowStart,
+            'indexedArchiveVariables' => count($index), 'sources' => $out,
+            'additionalSourceCount' => array_sum(array_map(static fn(array $d): int => max(0, count($d) - (isset($d[0]) && $d[0]['origin'] === 'primary' ? 1 : 0)), $definitions))
+        ];
         if ($indexError !== null) { $report['archiveIndexError'] = $indexError; }
         return $this->json($report);
     }
 
-    /**
-     * Find archived source candidates from the archive index ONLY (no large history reads).
-     * Matches are suggestions, never automatically adopted. Includes archived inactive IDs.
-     */
     public function FindArchiveCandidates(): string
     {
+        return $this->findArchiveCandidatesInternal(false);
+    }
+
+    /** Show alternatives even for roles which already have a good current ID. */
+    public function FindArchiveAlternatives(): string
+    {
+        return $this->findArchiveCandidatesInternal(true);
+    }
+
+    private function findArchiveCandidatesInternal(bool $includeAllRoles): string
+    {
         $archive = $this->archive();
-        if ($archive <= 0) { return $this->json(['status'=>'unavailable','reason'=>'archive_missing']); }
-        try {
-            $index = $this->archiveIndex($archive);
-        } catch (Throwable $e) {
-            return $this->json(['status'=>'unavailable','reason'=>'archive_index_failed','message'=>$e->getMessage()]);
+        if ($archive <= 0) { return $this->json(['status' => 'unavailable', 'reason' => 'archive_missing']); }
+        try { $index = $this->archiveIndex($archive); }
+        catch (Throwable $e) {
+            return $this->json(['status' => 'unavailable', 'reason' => 'archive_index_failed', 'message' => $e->getMessage()]);
         }
         $sourceCheck = json_decode($this->CheckSources(), true);
+        if (isset($sourceCheck['sourceConfigurationError'])) {
+            return $this->json(['status' => 'unavailable', 'reason' => 'invalid_source_configuration', 'message' => $sourceCheck['sourceConfigurationError']]);
+        }
         $missingRoles = [];
         foreach (self::ROLES as $role => $name) {
-            if (!(($sourceCheck['sources'][$role]['usable'] ?? false) === true)) {
-                $missingRoles[$role] = $name;
-            }
+            if (($sourceCheck['sources'][$role]['usable'] ?? false) !== true) { $missingRoles[$role] = $name; }
         }
-        $candidates = array_fill_keys(array_keys($missingRoles), []);
+        $roles = $includeAllRoles ? self::ROLES : $missingRoles;
+        $candidates = array_fill_keys(array_keys($roles), []);
         $now = time();
         $windowStart = (int)($sourceCheck['analysisWindowStart'] ?? 0);
         $checked = 0;
-        $maxScan = 20000; // bounded object traversal on a small SymBox
+        $maxScan = 20000;
+        $configured = $this->configuredSources();
         foreach ($index as $id => $meta) {
             if (++$checked > $maxScan) { break; }
             if ((int)($meta['AggregationType'] ?? -1) !== 0 || !IPS_VariableExists($id)) { continue; }
@@ -182,41 +412,43 @@ class EnergyAnalyzer extends IPSModuleStrict
             if ($records === 0 && ($first === 0 || $last < $first)) { continue; }
             $path = $this->objectPath($id);
             $inWindow = $first <= $now && $last >= $windowStart;
-            foreach ($missingRoles as $role => $_) {
+            foreach ($roles as $role => $_) {
                 $score = $this->candidateScore($role, $path);
                 if ($score <= 0) { continue; }
-                $chosen = $this->ReadPropertyInteger($role . 'Variable');
+                $selectedIds = array_column($configured[$role], 'id');
+                $chosen = in_array($id, $selectedIds, true);
                 $candidates[$role][] = [
-                    'id'=>$id, 'path'=>$path,
-                    'currentSelection'=>$id === $chosen,
-                    'activeLogging'=>(bool)($meta['AggregationActive'] ?? false),
-                    'historicalRecordCount'=>$records,
-                    'firstArchiveTs'=>$first > 0 ? $first : null,
-                    'lastArchiveTs'=>$last > 0 ? $last : null,
-                    'inSelectedPeriod'=>$inWindow,
-                    'rank'=>$score + ($inWindow ? 30 : 0)
+                    'id' => $id, 'path' => $path,
+                    'currentSelection' => $chosen,
+                    'activeLogging' => (bool)($meta['AggregationActive'] ?? false),
+                    'historicalRecordCount' => $records,
+                    'firstArchiveTs' => $first > 0 ? $first : null,
+                    'lastArchiveTs' => $last > 0 ? $last : null,
+                    'inSelectedPeriod' => $inWindow,
+                    'rank' => $score + ($inWindow ? 30 : 0)
                         + ((bool)($meta['AggregationActive'] ?? false) ? 10 : 0)
-                        + ($id === $chosen ? 15 : 0)
+                        + ($chosen ? 15 : 0)
                 ];
             }
         }
-        foreach ($candidates as $role => &$choices) {
+        foreach ($candidates as &$choices) {
             usort($choices, static function (array $a, array $b): int {
                 return ($b['rank'] <=> $a['rank'])
                     ?: (($b['lastArchiveTs'] ?? 0) <=> ($a['lastArchiveTs'] ?? 0))
                     ?: ($b['historicalRecordCount'] <=> $a['historicalRecordCount']);
             });
-            $choices = array_slice($choices, 0, 7);
+            $choices = array_slice($choices, 0, 10);
         }
         unset($choices);
         return $this->json([
-            'status'=>'ok', 'archiveInstance'=>$archive,
-            'indexedArchiveVariables'=>count($index), 'inspectedVariables'=>min($checked, $maxScan),
-            'scanLimited'=>count($index)>$maxScan,
-            'analysisWindowStart'=>$windowStart,
-            'missingRoles'=>$missingRoles,
-            'candidates'=>$candidates,
-            'note'=>'Nur Hinweise: keine automatische Zuordnung oder Aktivierung der Archivierung. Unbedingt Messpunkt, Einheit und richtige Variablen-ID pruefen.'
+            'status' => 'ok', 'archiveInstance' => $archive,
+            'indexedArchiveVariables' => count($index), 'inspectedVariables' => min($checked, $maxScan),
+            'scanLimited' => count($index) > $maxScan,
+            'analysisWindowStart' => $windowStart,
+            'mode' => $includeAllRoles ? 'all_roles' : 'missing_roles',
+            'missingRoles' => $missingRoles,
+            'candidates' => $candidates,
+            'note' => 'Nur Vorschlaege; keine automatische Uebernahme oder Veraenderung im Archiv. Historische IDs im Zusatzquellen-Feld zuordnen.'
         ]);
     }
 
@@ -253,11 +485,11 @@ class EnergyAnalyzer extends IPSModuleStrict
         $has = static fn(string $regex): bool => preg_match($regex, $path) === 1;
         switch ($role) {
             case 'HousePower':
-                return $has('/hausverbrauch|hausleistung|haushaltsverbrauch/iu') && !$has('/ecoflow/iu') ? 80 : 0;
+                return $has('/hausverbrauch|hausleistung|haushaltsverbrauch|gesamtverbrauch/iu') && !$has('/ecoflow/iu') ? 80 : 0;
             case 'PvPower':
                 return $has('/pv.{0,15}leistung|photovoltaik.{0,15}leistung|erzeugungsleistung/iu') ? 65 : 0;
             case 'OutsideC':
-                return $has('/au(?:ß|ss)en.{0,20}temp|aussentemp|outside.{0,15}temp|au(?:ß|ss)enf(?:ü|ue)hler/iu') ? 90 : 0;
+                return $has('/au(?:ß|ss)en.{0,20}temp|aussentemp|outside.{0,15}temp|au(?:ß|ss)enf(?:ü|ue)hler|openweathermap.{0,40}temperatur|wetter.{0,40}temperatur/iu') ? 90 : 0;
             case 'HotWaterC':
                 return $has('/warmwasser|\bww\b/iu') && !$has('/soll|target/iu') ? ($has('/ist|actual/iu') ? 95 : 65) : 0;
             case 'HotWaterTargetC':
@@ -293,92 +525,278 @@ class EnergyAnalyzer extends IPSModuleStrict
         return $value !== '' ? $value : $this->json(['status'=>'not_started']);
     }
 
+    /** Small report suitable for the instance form, without thousands of profile bins. */
+    public function GetQualityReport(): string
+    {
+        $state = json_decode($this->GetBuffer('State'), true);
+        if (!is_array($state)) { return $this->json(['status' => 'not_started']); }
+        try { $custom = $this->plausibilityRules(); }
+        catch (Throwable $e) { $custom = []; }
+        $rules = [];
+        foreach (self::ROLES as $role => $_) {
+            $rules[$role] = SEMArchivePlausibility::ruleFor($role, $custom);
+        }
+        return $this->json([
+            'status' => ($state['nextTs'] ?? 0) >= ($state['endTs'] ?? PHP_INT_MAX) ? 'completed' : 'partial',
+            'processedUntil' => $state['nextTs'] ?? null,
+            'chunks' => $state['chunks'] ?? 0,
+            'samples' => $state['samples'] ?? [],
+            'qualityEnabled' => $this->ReadPropertyBoolean('EnableQualityFiltering'),
+            'rawCorrectionsEnabled' => $this->ReadPropertyBoolean('EnableRawCorrections'),
+            'quality' => $state['quality'] ?? [],
+            'limits' => $rules,
+            'note' => 'Ausgeschlossene Werte nicht fuer Lernprofile verwendet; originale Archivdaten unveraendert.'
+        ]);
+    }
+
     public function ProcessNext(): string
     {
         $archive = $this->archive();
         if ($archive <= 0) { return $this->failure('archive_missing'); }
+        try { $groups = $this->configuredSources(); }
+        catch (Throwable $e) { return $this->failure('invalid_source_configuration', ['message' => $e->getMessage()]); }
         $sourceCheck = json_decode($this->CheckSources(), true);
+        if (!is_array($sourceCheck) || isset($sourceCheck['sourceConfigurationError'])) {
+            return $this->failure('invalid_source_configuration', ['message' => $sourceCheck['sourceConfigurationError'] ?? 'source_check_failed']);
+        }
         $sources = [];
-        foreach (($sourceCheck['sources'] ?? []) as $role=>$info) {
-            if (($info['usable'] ?? false) === true) { $sources[$role]=(int)$info['id']; }
+        foreach ($groups as $role => $defs) {
+            $details = $sourceCheck['sources'][$role]['selectedVariables'] ?? [];
+            $usableIds = [];
+            foreach ($details as $info) {
+                if (($info['usable'] ?? false) === true) { $usableIds[(int)$info['id']] = $info; }
+            }
+            foreach ($defs as $def) {
+                if (isset($usableIds[(int)$def['id']])) {
+                    $def['firstArchiveTs'] = $usableIds[(int)$def['id']]['firstArchiveTs'];
+                    $def['lastArchiveTs'] = $usableIds[(int)$def['id']]['lastArchiveTs'];
+                    $def['archiveLogged'] = $usableIds[(int)$def['id']]['archiveLogged'];
+                    $sources[$role][] = $def;
+                }
+            }
         }
         if ($sources === []) { return $this->failure('no_usable_standard_archived_sources'); }
+        // Fingerprint includes all selected IDs, validity periods, priorities and scaling.
+        // A changed definition cannot silently corrupt existing aggregate bins.
+        try { $customRules = $this->plausibilityRules(); }
+        catch (Throwable $e) { return $this->failure('invalid_plausibility_configuration', ['message' => $e->getMessage()]); }
+        $qualityEnabled = $this->ReadPropertyBoolean('EnableQualityFiltering');
+        $rawCorrectionsEnabled = $this->ReadPropertyBoolean('EnableRawCorrections');
+        $rawCheckCap = max(1, min(60, $this->ReadPropertyInteger('MaxRawChecksPerStep')));
+        $minRawCoverage = max(50, min(100, $this->ReadPropertyInteger('MinRawCoveragePercent')));
         $fingerprint = hash('sha256', $this->json([
-            'archive'=>$archive,'years'=>$this->ReadPropertyInteger('HistoryYears'),
-            'sources'=>array_map(fn($id, $role) => [$id, $this->ReadPropertyFloat($role.'Scale')], array_values($sources), array_keys($sources))
+            'model' => 'stitched-sources-quality-v2', 'archive' => $archive,
+            'years' => $this->ReadPropertyInteger('HistoryYears'), 'definitions' => $groups,
+            'qualityFilter' => $qualityEnabled, 'rawCorrections' => $rawCorrectionsEnabled,
+            'rawCheckCap' => $rawCheckCap, 'rawCoverage' => $minRawCoverage,
+            'qualityRules' => $customRules
         ]));
         $now = time();
         $state = json_decode($this->GetBuffer('State'), true);
         if (!is_array($state)) {
-            $years = max(1,min(10,$this->ReadPropertyInteger('HistoryYears')));
-            $start = strtotime('-'.$years.' years', $now);
+            $years = max(1, min(10, $this->ReadPropertyInteger('HistoryYears')));
+            $start = strtotime('-' . $years . ' years', $now);
+            if ($start === false) { return $this->failure('invalid_analysis_start'); }
             $start = intdiv($start, 3600) * 3600;
-            $state = ['fingerprint'=>$fingerprint,'startTs'=>$start,'nextTs'=>$start,'endTs'=>intdiv($now,3600)*3600,
-                'chunks'=>0,'bins'=>[],'samples'=>[],'skipped'=>[]];
+            $state = [
+                'fingerprint' => $fingerprint, 'startTs' => $start,
+                'nextTs' => $start, 'endTs' => intdiv($now, 3600) * 3600,
+                'chunks' => 0, 'bins' => [], 'samples' => [], 'skipped' => [],
+                'sourceSamples' => [], 'overlapsDiscarded' => [], 'additionalSourceSamples' => [],
+                'quality' => ['suspiciousHours'=>[], 'correctedHours'=>[], 'rejectedHours'=>[],
+                    'rejectedRawSamples'=>[], 'rawChecks'=>0, 'rawCheckCapHits'=>0,
+                    'reasons'=>[], 'rejectedExamples'=>[]]
+            ];
         }
-        if ($state['fingerprint'] !== $fingerprint) { return $this->failure('configuration_changed_reset_required'); }
+        if (($state['fingerprint'] ?? '') !== $fingerprint) {
+            return $this->failure('configuration_changed_reset_required');
+        }
         if ($state['nextTs'] >= $state['endTs']) {
             $this->SetValue('AnalysisStatus', 'fertig');
             return $this->GetProfile();
         }
         $start = (int)$state['nextTs'];
-        $end = min((int)$state['endTs'], $start + max(1,min(31,$this->ReadPropertyInteger('ChunkDays')))*86400);
+        $end = min((int)$state['endTs'], $start + max(1, min(31, $this->ReadPropertyInteger('ChunkDays'))) * 86400);
         $newBins = $state['bins'];
         $newSamples = $state['samples'];
         $newSkipped = $state['skipped'];
-        foreach ($sources as $role=>$id) {
-            $scale = $this->ReadPropertyFloat($role.'Scale');
-            try {
-                // Hourly aggregates: Avg is averaged measurement, not accumulated Wh.
-                $records = AC_GetAggregatedValues($archive, $id, 0, $start, $end - 1, 0);
-                if (!is_array($records)) { throw new RuntimeException('invalid_archive_response'); }
-            } catch (Throwable $e) {
-                // Do not advance or partially commit on archive/API failure.
-                return $this->failure('archive_read_failed', ['role'=>$role,'message'=>$e->getMessage(),'start'=>$start]);
-            }
-            foreach ($records as $row) {
-                $ts = (int)($row['TimeStamp'] ?? 0);
-                $avg = $row['Avg'] ?? null;
-                if ($ts < $start || $ts >= $end || !is_numeric($avg) || !is_finite((float)$avg)) { continue; }
-                $value = (float)$avg*$scale;
-                // Physical plausibility only; cannot filter out negative net/battery powers.
-                if (abs($value)>1000000.0 || ($role==='HousePower' && $value < 0)) {
-                    $newSkipped[$role] = ($newSkipped[$role] ?? 0) + 1; continue;
+        $newSourceSamples = $state['sourceSamples'] ?? [];
+        $newOverlap = $state['overlapsDiscarded'] ?? [];
+        $newAdditional = $state['additionalSourceSamples'] ?? [];
+        $quality = $state['quality'] ?? [
+            'suspiciousHours'=>[], 'correctedHours'=>[], 'rejectedHours'=>[],
+            'rejectedRawSamples'=>[], 'rawChecks'=>0, 'rawCheckCapHits'=>0,
+            'reasons'=>[], 'rejectedExamples'=>[]
+        ];
+        $stepRawChecks = 0;
+
+        foreach ($sources as $role => $definitions) {
+            // Explicit priority first, then newest archive start; never sum/average two
+            // parallel IDs for the same measurement and hour.
+            usort($definitions, static function (array $a, array $b): int {
+                return ((int)$b['priority'] <=> (int)$a['priority'])
+                    ?: ((int)($b['firstArchiveTs'] ?? 0) <=> (int)($a['firstArchiveTs'] ?? 0))
+                    ?: ((int)$b['id'] <=> (int)$a['id']);
+            });
+            $chosenHours = [];
+            foreach ($definitions as $def) {
+                $queryStart = max($start, (int)$def['fromTs']);
+                $queryEnd = min($end, (int)$def['toTs']);
+                if ($queryStart >= $queryEnd) { continue; }
+                // Skip entire outside-of-history segments to protect the SymBox.
+                $firstTs = (int)($def['firstArchiveTs'] ?? 0);
+                $lastTs = (int)($def['lastArchiveTs'] ?? 0);
+                if ($firstTs > 0 && $lastTs > 0 && ($firstTs >= $queryEnd || $lastTs < $queryStart)) {
+                    continue;
                 }
-                $month = (int)date('n',$ts);
-                $weekdayGroup = (int)date('N',$ts) >= 6 ? 'weekend':'weekday';
-                $hour=(int)date('G',$ts);
-                $key=sprintf('%02d|%s|%02d',$month,$weekdayGroup,$hour);
-                if (!isset($newBins[$role][$key])) { $newBins[$role][$key]=['n'=>0,'sum'=>0.0,'sumSquares'=>0.0]; }
+                $id = (int)$def['id'];
+                try {
+                    $records = AC_GetAggregatedValues($archive, $id, 0, $queryStart, $queryEnd - 1, 0);
+                    if (!is_array($records)) { throw new RuntimeException('invalid_archive_response'); }
+                } catch (Throwable $e) {
+                    // The state remains unchanged if ANY source query fails.
+                    return $this->failure('archive_read_failed', [
+                        'role' => $role, 'variableId' => $id,
+                        'message' => $e->getMessage(), 'start' => $queryStart
+                    ]);
+                }
+                // Sorted hourly aggregates provide bounded local neighbors for isolated
+                // anomaly detection. The costly raw API runs ONLY for suspect hours.
+                $hourRows = [];
+                foreach ($records as $row) {
+                    $ts = (int)($row['TimeStamp'] ?? 0);
+                    $avg = $row['Avg'] ?? null;
+                    if ($ts < $start || $ts >= $end || $ts < $queryStart || $ts >= $queryEnd || !is_numeric($avg)) { continue; }
+                    $hourRows[$ts] = ['row' => $row, 'value' => (float)$avg * (float)$def['scale']];
+                }
+                ksort($hourRows, SORT_NUMERIC);
+                $hours = array_keys($hourRows);
+                $rule = SEMArchivePlausibility::ruleFor($role, $customRules);
+                $rule['kind'] = $role;
+                foreach ($hours as $i => $ts) {
+                    // A valid higher-priority source already supplies this hour.
+                    // Do not spend raw-check budget on redundant lower-priority data.
+                    if (isset($chosenHours[$ts])) {
+                        $newOverlap[$role] = ($newOverlap[$role] ?? 0) + 1;
+                        continue;
+                    }
+                    $record = $hourRows[$ts];
+                    $value = $record['value'];
+                    $bad = !is_finite($value) || abs($value) > 1000000.0 || ($role === 'HousePower' && $value < 0);
+                    $issue = $bad ? 'invalid_numeric_value' : null;
+                    if ($qualityEnabled && !$bad) {
+                        $prev = $i > 0 && $ts - $hours[$i - 1] === 3600 ? $hourRows[$hours[$i - 1]]['value'] : null;
+                        $next = $i + 1 < count($hours) && $hours[$i + 1] - $ts === 3600 ? $hourRows[$hours[$i + 1]]['value'] : null;
+                        $issue = SEMArchivePlausibility::aggregateIssue($record['row'], $value, (float)$def['scale'], $rule, $prev, $next);
+                    }
+                    if ($issue !== null && $qualityEnabled) {
+                        $quality['suspiciousHours'][$role] = ($quality['suspiciousHours'][$role] ?? 0) + 1;
+                        if (!$rawCorrectionsEnabled) {
+                            $result = ['ok' => false, 'reason' => 'raw_correction_disabled', 'invalidRaw' => 0];
+                        } elseif ($stepRawChecks >= $rawCheckCap) {
+                            ++$quality['rawCheckCapHits'];
+                            $result = ['ok' => false, 'reason' => 'raw_check_cap_reached', 'invalidRaw' => 0];
+                        } else {
+                            ++$stepRawChecks;
+                            ++$quality['rawChecks'];
+                            $result = $this->verifyRawHour($archive, $id, $ts, (float)$def['scale'], $rule, $minRawCoverage);
+                        }
+                        $quality['rejectedRawSamples'][$role] = ($quality['rejectedRawSamples'][$role] ?? 0) + (int)($result['invalidRaw'] ?? 0);
+                        if ($result['ok'] ?? false) {
+                            $value = (float)$result['value'];
+                            if (abs($value - $record['value']) > 0.001) {
+                                $quality['correctedHours'][$role] = ($quality['correctedHours'][$role] ?? 0) + 1;
+                            }
+                        } else {
+                            $quality['rejectedHours'][$role] = ($quality['rejectedHours'][$role] ?? 0) + 1;
+                            $cause = (string)($result['reason'] ?? $issue);
+                            $quality['reasons'][$cause] = ($quality['reasons'][$cause] ?? 0) + 1;
+                            if (count($quality['rejectedExamples']) < 20) {
+                                $quality['rejectedExamples'][] = ['role' => $role, 'variableId' => $id,
+                                    'hourTs' => $ts, 'value' => is_finite($record['value']) ? round($record['value'], 3) : null,
+                                    'issue' => $issue, 'reason' => $cause];
+                            }
+                            $newSkipped[$role] = ($newSkipped[$role] ?? 0) + 1;
+                            continue; // Lower-priority historical source may fill this hour.
+                        }
+                    } elseif ($bad) {
+                        $quality['rejectedHours'][$role] = ($quality['rejectedHours'][$role] ?? 0) + 1;
+                        $newSkipped[$role] = ($newSkipped[$role] ?? 0) + 1;
+                        continue;
+                    }
+                    $chosenHours[$ts] = ['value' => $value, 'id' => $id, 'origin' => $def['origin']];
+                }
+            }
+            // Exactly one value per role and absolute hour, even in overlaps and DST.
+            foreach ($chosenHours as $ts => $entry) {
+                $value = $entry['value'];
+                $month = (int)date('n', $ts);
+                $weekdayGroup = (int)date('N', $ts) >= 6 ? 'weekend' : 'weekday';
+                $hour = (int)date('G', $ts);
+                $key = sprintf('%02d|%s|%02d', $month, $weekdayGroup, $hour);
+                if (!isset($newBins[$role][$key])) {
+                    $newBins[$role][$key] = ['n' => 0, 'sum' => 0.0, 'sumSquares' => 0.0];
+                }
                 $newBins[$role][$key]['n']++;
-                $newBins[$role][$key]['sum']+=$value;
-                $newBins[$role][$key]['sumSquares']+=$value*$value;
-                $newSamples[$role]=($newSamples[$role] ?? 0)+1;
+                $newBins[$role][$key]['sum'] += $value;
+                $newBins[$role][$key]['sumSquares'] += $value * $value;
+                $newSamples[$role] = ($newSamples[$role] ?? 0) + 1;
+                $idKey = (string)$entry['id'];
+                $newSourceSamples[$role][$idKey] = ($newSourceSamples[$role][$idKey] ?? 0) + 1;
+                if ($entry['origin'] === 'additional') {
+                    $newAdditional[$role] = ($newAdditional[$role] ?? 0) + 1;
+                }
             }
         }
-        $state['bins']=$newBins;$state['samples']=$newSamples;$state['skipped']=$newSkipped;
-        $state['nextTs']=$end;$state['chunks']++;
-        $this->SetBuffer('State',$this->json($state));
-        $profiles=[];
-        foreach ($newBins as $role=>$bins) {
-            $profiles[$role]=[];
-            foreach ($bins as $key=>$bin) {
-                $n=$bin['n'];
-                $mean=$bin['sum']/$n;
-                $profiles[$role][$key]=['samples'=>$n,'mean'=>round($mean,3),
-                    'stddev'=>round(sqrt(max(0.0,$bin['sumSquares']/$n-$mean*$mean)),3)];
+        $state['bins'] = $newBins;
+        $state['samples'] = $newSamples;
+        $state['skipped'] = $newSkipped;
+        $state['sourceSamples'] = $newSourceSamples;
+        $state['overlapsDiscarded'] = $newOverlap;
+        $state['additionalSourceSamples'] = $newAdditional;
+        $state['quality'] = $quality;
+        $state['nextTs'] = $end;
+        $state['chunks']++;
+        $this->SetBuffer('State', $this->json($state));
+
+        $profiles = [];
+        foreach ($newBins as $role => $bins) {
+            $profiles[$role] = [];
+            foreach ($bins as $key => $bin) {
+                $n = $bin['n'];
+                $mean = $bin['sum'] / $n;
+                $profiles[$role][$key] = [
+                    'samples' => $n, 'mean' => round($mean, 3),
+                    'stddev' => round(sqrt(max(0.0, $bin['sumSquares'] / $n - $mean * $mean)), 3)
+                ];
             }
         }
-        $report=['schemaVersion'=>1, 'status'=>$end>=(int)$state['endTs'] ? 'completed':'partial',
-            'rangeStart'=>$state['startTs'],'processedUntil'=>$end,'targetEnd'=>$state['endTs'],
-            'chunks'=>$state['chunks'],'samples'=>$state['samples'],'skipped'=>$state['skipped'],
-            'bins'=>$profiles,'note'=>'Monat|Werktag/Wochenende|Stunde; Mittelwerte und Streuung. Kein Wärmepumpen- oder Wetter-Kausalmodell.'];
-        $this->SetBuffer('Profile',$this->json($report));
-        $this->SetValue('AnalysisSummary',$this->json(['status'=>$report['status'],'processedUntil'=>$end,
-            'targetEnd'=>$state['endTs'],'samples'=>$state['samples'],'chunks'=>$state['chunks']]));
-        $this->SetValue('AnalysisStatus',$report['status']);
-        return $this->json(['status'=>$report['status'],'processedUntil'=>$end,'targetEnd'=>$state['endTs'],
-            'samples'=>$state['samples'],'chunks'=>$state['chunks']]);
+        $report = [
+            'schemaVersion' => 1,
+            'status' => $end >= (int)$state['endTs'] ? 'completed' : 'partial',
+            'rangeStart' => $state['startTs'], 'processedUntil' => $end,
+            'targetEnd' => $state['endTs'], 'chunks' => $state['chunks'],
+            'samples' => $state['samples'], 'skipped' => $state['skipped'],
+            'sourceSamples' => $state['sourceSamples'],
+            'overlapsDiscarded' => $state['overlapsDiscarded'],
+            'additionalSourceSamples' => $state['additionalSourceSamples'],
+            'quality' => $quality,
+            'bins' => $profiles,
+            'note' => 'Pro Messgroesse und Stunde eine Variable; unplausible Aggregate werden vor Profilbildung geprueft oder verworfen. Die Rohdaten bleiben unveraendert. Noch kein kausales Wetter-/Waermepumpenmodell.'
+        ];
+        $this->SetBuffer('Profile', $this->json($report));
+        $summary = [
+            'status' => $report['status'], 'processedUntil' => $end,
+            'targetEnd' => $state['endTs'], 'samples' => $state['samples'],
+            'chunks' => $state['chunks'],
+            'sourceSamples' => $state['sourceSamples'],
+            'overlapsDiscarded' => $state['overlapsDiscarded'],
+            'additionalSourceSamples' => $state['additionalSourceSamples'],
+            'quality' => $quality
+        ];
+        $this->SetValue('AnalysisSummary', $this->json($summary));
+        $this->SetValue('AnalysisStatus', $report['status']);
+        return $this->json($summary);
     }
 
     private function archive(): int

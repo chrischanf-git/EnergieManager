@@ -7,9 +7,11 @@ class IPSModuleStrict {
     protected function RegisterPropertyInteger(string $k,int $v):void{$this->p[$k]=$v;}
     protected function RegisterPropertyBoolean(string $k,bool $v):void{$this->p[$k]=$v;}
     protected function RegisterPropertyFloat(string $k,float $v):void{$this->p[$k]=$v;}
+    protected function RegisterPropertyString(string $k,string $v):void{$this->p[$k]=$v;}
     protected function ReadPropertyInteger(string $k):int{return $this->p[$k];}
     protected function ReadPropertyBoolean(string $k):bool{return $this->p[$k];}
     protected function ReadPropertyFloat(string $k):float{return $this->p[$k];}
+    protected function ReadPropertyString(string $k):string{return $this->p[$k];}
     protected function RegisterTimer(string $k,int $v,string $code):void{}
     protected function SetTimerInterval(string $k,int $v):void{}
     protected function RegisterVariableString(string $k,string $label,string $profile,int $pos):void{}

@@ -1,3 +1,25 @@
+# Version 0.2.3 – Plausibilitätsfilter für Archivdaten
+
+**Neu: Ausreißer werden vor dem Aufbau der Lernprofile kontrolliert.** Die bisherigen mehreren historischen IDs pro Messgröße bleiben erhalten. Eine Stunde mit unplausiblen Rohwerten wird nur übernommen, wenn sich aus den plausiblen Zeitanteilen ein belastbarer Mittelwert rekonstruieren lässt; andernfalls wird sie übersprungen bzw. aus einer geeigneten anderen historischen ID übernommen.
+
+- Grobe Plausibilitätsgrenzen für Leistung, Außentemperatur, Warmwasser, Vor-/Rücklauf und SoC.
+- Prüfung auf verdächtige Min-/Max-Werte in Stundenaggregaten sowie kurze isolierte Stundensprünge. Nur auffällige Stunden werden im Roharchiv nachkontrolliert.
+- Unplausible einzelne Rohwerte und kurze Messspitzen fließen nicht in neu berechnete Stundenwerte ein; es wird **nicht** auf null gesetzt. Wenn weniger als 80 % der Stunde mit gültigen Rohwerten abgedeckt sind, wird die Stunde verworfen.
+- Schonung der SymBox: standardmäßig höchstens 16 Rohdaten-Stundenprüfungen pro 14-Tage-Analyseschritt. Wenn die Grenze erreicht ist, werden verbleibende verdächtige Stunden **nicht ungeprüft** übernommen.
+- Einstellbare Grenzen je Messgröße, ein kompakter Plausibilitätsbericht, Zähler für verworfene/korrigierte Stunden und Beispielzeiten.
+- Das Symcon-Archiv wird nie verändert. Der EnergyManager und `SEM_GetForecast()` bleiben gegenüber 0.2.2 unverändert. **Nach dem Update im EnergyAnalyzer unbedingt „Analyse zurücksetzen“ und neu starten**, da die vorhandenen Profile noch ungeprüfte Werte enthalten können.
+
+Technische Details, Standardgrenzen, Schwächen und Testfälle: [`docs/plausibility-filter.md`](docs/plausibility-filter.md).
+
+# Version 0.2.2 – Mehrere archivierte Variablen für eine Messgröße
+
+- **EnergyAnalyzer:** Eine Messgröße kann mehrere historische Symcon-IDs umfassen. Neue Liste in der Instanzkonfiguration: `Weitere Archivvariablen je Messgroesse`. Vorhandene Einzelzuordnungen bleiben erhalten.
+- Bei Überlappungen **niemals addieren**: pro Stunde nur die bevorzugte valide Quelle; andere Quellen füllen Lücken. Priorität und optionale Von-/Bis-Zeitfenster lassen sich einstellen, Skalierung je ID.
+- Diagnose um `selectedVariables`, `sourceSamples`, `overlapsDiscarded` und `additionalSourceSamples` erweitert. Suchfunktion `SEA_FindArchiveAlternatives()` liefert Archivvorschläge **für alle** Messgrößen, nicht nur für unversorgte Rollen.
+- **Nach dem Update und insbesondere nach Quellenänderungen die Analyse zurücksetzen und neu starten**. Archivdaten bleiben unberührt.
+- `SEM_GetForecast()` und EnergyManager sind unverändert. Wetterabhängiges Lernmodell ist weiterhin ein Folgeschritt.
+- Details und Beispiel: [`docs/multiple-archive-sources.md`](docs/multiple-archive-sources.md).
+
 # Version 0.2.1 – Archivdatenquellen anhand vorhandener Historie finden
 
 - Aus der Diagnose 0.2.0: `archiveLogged` beschreibt nur, ob eine Quelle **jetzt** aufzeichnet. Früher gespeicherte Werte können trotzdem existieren. 0.2.1 prüft zusätzlich `AC_GetAggregationVariables()` (FirstTime, LastTime, RecordCount, AggregationActive).

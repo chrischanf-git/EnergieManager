@@ -6,9 +6,11 @@ class IPSModuleStrict {
     protected function RegisterPropertyInteger(string $k,int $v):void{$this->p[$k]=$v;}
     protected function RegisterPropertyBoolean(string $k,bool $v):void{$this->p[$k]=$v;}
     protected function RegisterPropertyFloat(string $k,float $v):void{$this->p[$k]=$v;}
+    protected function RegisterPropertyString(string $k,string $v):void{$this->p[$k]=$v;}
     protected function ReadPropertyInteger(string $k):int{return $this->p[$k];}
     protected function ReadPropertyBoolean(string $k):bool{return $this->p[$k];}
     protected function ReadPropertyFloat(string $k):float{return $this->p[$k];}
+    protected function ReadPropertyString(string $k):string{return $this->p[$k];}
     protected function RegisterTimer(string $k,int $v,string $code):void{}
     protected function SetTimerInterval(string $k,int $v):void{}
     protected function RegisterVariableString(string $k,string $label,string $profile,int $pos):void{}
@@ -30,7 +32,7 @@ function AC_GetAggregationVariables(int $a,bool $b):array{
        ['VariableID'=>$id,'AggregationType'=>0,'AggregationActive'=>$on,'RecordCount'=>$n,'FirstTime'=>$first,'LastTime'=>$last];
     return [
         $make(25505,290000,true,$now-3*365*86400,$now),
-        $make(40000,100000,false,$now-2*365*86400,$now-15*86400),
+        $make(40000,100000,false,$now-4*365*86400,$now-15*86400),
         $make(40001,110000,true,$now-2*365*86400,$now),
         $make(40002,110000,true,$now-2*365*86400,$now),
         $make(40003,110000,true,$now-2*365*86400,$now),
