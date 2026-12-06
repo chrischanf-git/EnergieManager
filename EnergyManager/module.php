@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.2.4 for IP-Symcon 9.1.
- * Read-only planning module. No RequestAction / SetValue of foreign variables.
+ * Symcon EnergyManager 0.3.0 for IP-Symcon 9.1.
+ * Read-only planning module. Dashboard actions affect only module settings and analysis.
  */
+require_once __DIR__ . '/../libs/VisualDashboard.php';
+
 class EnergyManager extends IPSModuleStrict
 {
     public function Create(): void
@@ -14,6 +16,8 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyInteger('PVWetterInstance', 0);
         $this->RegisterPropertyInteger('SmartChargeInstance', 0);
         $this->RegisterPropertyInteger('PVForecastVariable', 0);
+        $this->RegisterPropertyInteger('PvCurrentVariable', 0);
+        $this->RegisterPropertyFloat('PvCurrentScale', 1.0);
         $this->RegisterPropertyInteger('PVValidVariable', 0);
         $this->RegisterPropertyInteger('HousePowerVariable', 0);
         $this->RegisterPropertyInteger('OutsideTemperatureVariable', 0);
@@ -96,6 +100,10 @@ class EnergyManager extends IPSModuleStrict
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
+        if (method_exists($this, 'SetVisualizationType')) {
+            $this->SetVisualizationType(defined('INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN')
+                ? INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN : 1);
+        }
         $this->SetTimerInterval('RecalculateTimer', max(5, min(60, $this->ReadPropertyInteger('UpdateMinutes'))) * 60000);
         // No synchronous archive scan from ApplyChanges: first calculation is explicit or on timer.
     }
@@ -103,7 +111,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.2.4 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.0 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -112,6 +120,8 @@ class EnergyManager extends IPSModuleStrict
             ['type' => 'ExpansionPanel', 'caption' => '2. PV-Erzeugung und Wetter', 'items' => [
                 ['type' => 'Label', 'caption' => 'Die PV-Prognose ist eine STRING-Variable mit Stunden-JSON, NICHT die aktuelle Wechselrichterleistung. Für deine Anlage: "PV Leistungsprognose 24 Stunden JSON" unter DWD Wetter und PV.'],
                 ['type' => 'SelectVariable', 'name' => 'PVForecastVariable', 'caption' => 'PVWetter: Stundenprognose als JSON (Pflicht)', 'validVariableTypes' => [3]],
+                ['type' => 'SelectVariable', 'name' => 'PvCurrentVariable', 'caption' => 'Aktuelle PV-Erzeugungsleistung als W (optional, z. B. Kostal PV Leistung ID 26684)', 'validVariableTypes' => [1,2]],
+                ['type' => 'NumberSpinner', 'name' => 'PvCurrentScale', 'caption' => 'Skalierungsfaktor PV-Istleistung: W=1, kW=1000', 'digits' => 3],
                 ['type' => 'Label', 'caption' => 'Die Freigabevariable ist BOOLEAN (true/false) und gehört zur gleichen PVWetter-Instanz. Keine Ist-Tagesertrag- oder Validitätsvariable anderer Ausgaben auswählen.'],
                 ['type' => 'SelectVariable', 'name' => 'PVValidVariable', 'caption' => 'PVWetter: DWD_PV_LEISTUNG_24H_VALID (Pflicht)', 'validVariableTypes' => [0]],
                 ['type' => 'Label', 'caption' => 'Aktuelle Außentemperatur: echter Messwert in °C (bei dir: Sammler\KNX\Skripte\Heizung\Temperatur Steuerung). Für wetterabhängiges Lernen nach Möglichkeit Archivierung einschalten.'],
@@ -225,6 +235,80 @@ class EnergyManager extends IPSModuleStrict
         return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 
+    /** Initial content of the IP-Symcon 9.1 HTML SDK tile. */
+    public function GetVisualizationTile(): string
+    {
+        return SEMVisualDashboard::render('manager', $this->DashboardState());
+    }
+
+    /** Compact data for the tile, never triggers expensive archive requests. */
+    public function DashboardState(): array
+    {
+        $diag = json_decode($this->GetBuffer('Diagnostics'), true);
+        $forecast = json_decode($this->GetBuffer('Snapshot'), true);
+        $diag = is_array($diag) ? $diag : [];
+        $forecast = is_array($forecast) ? $forecast : ['status'=>'not_started', 'slots'=>[], 'issues'=>[]];
+        // Fresh local variables only; no archive scan when a viewer refreshes the tile.
+        $live = [
+            'measuredAt' => time(),
+            'pvPowerW' => $this->numberValue($this->ReadPropertyInteger('PvCurrentVariable'), $this->ReadPropertyFloat('PvCurrentScale')),
+            'houseTotalW' => $this->numberValue($this->ReadPropertyInteger('HousePowerVariable'), $this->ReadPropertyFloat('HousePowerScale')),
+            'gridPowerW' => $this->numberValue($this->ReadPropertyInteger('GridPowerVariable'), $this->ReadPropertyFloat('GridPowerScale')),
+            'washerW' => $this->numberValue($this->ReadPropertyInteger('WasherPowerVariable'), $this->ReadPropertyFloat('WasherPowerScale')),
+            'dryerW' => $this->numberValue($this->ReadPropertyInteger('DryerPowerVariable'), $this->ReadPropertyFloat('DryerPowerScale')),
+            'batterySoc' => $this->numberValue($this->ReadPropertyInteger('BatterySocVariable')),
+            'batteryPowerW' => $this->numberValue($this->ReadPropertyInteger('BatteryPowerVariable')),
+            'ecoflowSoc' => $this->numberValue($this->ReadPropertyInteger('EcoflowSocVariable')),
+            'ecoflowPowerW' => $this->numberValue($this->ReadPropertyInteger('EcoflowPowerVariable')),
+            'wallboxW' => $this->numberValue($this->ReadPropertyInteger('WallboxPowerVariable'))
+        ];
+        return SEMVisualDashboard::buildState('manager', $this->InstanceID,
+            $this->GetConfigurationForm(), ['diagnostic'=>$diag,'snapshot'=>$forecast,'current'=>$live]);
+    }
+
+    /** Accept actions exclusively through the authenticated HTML SDK channel. */
+    public function RequestAction(string $Ident, mixed $Value): void
+    {
+        if ($Ident !== 'SEM_Dashboard') {
+            throw new InvalidArgumentException('Ungültige Aktion');
+        }
+        try {
+            $request = SEMVisualDashboard::parseRequest($Value);
+            $action = $request['action'];
+            $response = match ($action) {
+                'refresh' => ['status'=>'ok'],
+                'search' => SEMVisualDashboard::searchObjects('manager', $this->GetConfigurationForm(), $request),
+                'save' => SEMVisualDashboard::saveConfiguration($this->InstanceID, 'manager',
+                    $this->GetConfigurationForm(), $request),
+                'discover' => json_decode($this->Discover(), true, 512, JSON_THROW_ON_ERROR),
+                'adopt' => ($request['confirmed'] ?? false) === true
+                    ? json_decode($this->AdoptSuggestions(), true, 512, JSON_THROW_ON_ERROR)
+                    : throw new InvalidArgumentException('Übernahme muss bestätigt werden'),
+                'recalculate' => json_decode($this->Recalculate(), true, 512, JSON_THROW_ON_ERROR),
+                'diagnostics' => json_decode($this->GetDiagnostics(), true, 512, JSON_THROW_ON_ERROR),
+                default => throw new InvalidArgumentException('Nicht zugelassener Befehl: ' . $action)
+            };
+            $this->UpdateVisualizationValue([
+                'type'=>'state', 'action'=>$action, 'state'=>$this->DashboardState(),
+                'response'=>$response, 'message'=>'Aktion abgeschlossen: ' . $action
+            ]);
+        } catch (Throwable $e) {
+            $this->UpdateVisualizationValue(['type'=>'error','message'=>$e->getMessage()]);
+        }
+    }
+
+    private function pushDashboardState(): void
+    {
+        if (method_exists($this, 'UpdateVisualizationValue')) {
+            try {
+                $this->UpdateVisualizationValue(['type'=>'state','action'=>'background',
+                    'state'=>$this->DashboardState(), 'message'=>'Prognose aktualisiert.']);
+            } catch (Throwable $e) {
+                $this->SendDebug('Dashboard', $e->getMessage(), 0);
+            }
+        }
+    }
+
     /** Read only: never triggers calculation, archiving or calls to another module. */
     public function GetForecast(string $consumerId): string
     {
@@ -294,6 +378,7 @@ class EnergyManager extends IPSModuleStrict
             $this->SetValue('ForecastSnapshot', $payload);
             $this->SetValue('CurrentPowerSnapshot', $this->json([
                 'measuredAt' => $started,
+                'pvPowerW' => $diag['pvCurrentW'] ?? null,
                 'houseTotalW' => $diag['houseTotalCurrentW'] ?? null,
                 'gridPowerW' => $diag['gridW'] ?? null,
                 'washerW' => $diag['washerW'] ?? null,
@@ -302,6 +387,7 @@ class EnergyManager extends IPSModuleStrict
             ]));
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastStatus', (string) $snapshot['status']);
+            $this->pushDashboardState();
             return $this->json(['status' => $snapshot['status'], 'slots' => count($snapshot['slots']), 'issues' => $snapshot['issues']]);
         } catch (Throwable $e) {
             $diag = ['status' => 'error', 'message' => $e->getMessage(), 'at' => time()];
@@ -312,6 +398,7 @@ class EnergyManager extends IPSModuleStrict
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastSnapshot', $this->json($this->unavailable('smartcharge-main', 'calculation_failed')));
             $this->SetValue('CurrentPowerSnapshot', $this->json(['measuredAt' => time(), 'status' => 'unavailable', 'reason' => 'calculation_failed']));
+            $this->pushDashboardState();
             return $this->json($diag);
         }
     }
@@ -581,6 +668,7 @@ class EnergyManager extends IPSModuleStrict
                 'id' => $g['id'], 'enabled' => $g['enabled'], 'soc' => $g['soc'],
                 'powerW' => $g['powerW'], 'capacityKWh' => $g['capacityKWh'],
                 'maxChargeW' => $g['maxChargeW']], $storageGroups),
+            'pvCurrentW' => $this->numberValue($this->ReadPropertyInteger('PvCurrentVariable'), $this->ReadPropertyFloat('PvCurrentScale')),
             'houseTotalCurrentW' => $this->numberValue($this->ReadPropertyInteger('HousePowerVariable'), $this->ReadPropertyFloat('HousePowerScale')),
             'gridW' => $this->numberValue($this->ReadPropertyInteger('GridPowerVariable'), $this->ReadPropertyFloat('GridPowerScale')),
             'washerW' => $this->numberValue($this->ReadPropertyInteger('WasherPowerVariable'), $this->ReadPropertyFloat('WasherPowerScale')),
@@ -899,6 +987,7 @@ class EnergyManager extends IPSModuleStrict
         }
         // Suggestions for numeric sources are deliberately NOT auto-adopted: power scope / sign may differ.
         $keywords = [
+            'PvCurrentVariable' => ['pv leistung', 'pv-leistung', 'pv erzeugung'],
             'HousePowerVariable' => ['hausverbrauch', 'house consumption', 'hausleistung', 'gesamtverbrauch'],
             'GridPowerVariable' => ['netzbezug', 'netzentnahme', 'netzleistung'],
             'WasherPowerVariable' => ['waschmaschine leistung', 'waschmaschine power'],

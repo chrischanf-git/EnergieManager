@@ -3,12 +3,13 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.2.4 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.3.0 – plausible and robust multi-source archive analysis.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
 require_once __DIR__ . '/libs/Plausibility.php';
 require_once __DIR__ . '/libs/ApplianceCycles.php';
+require_once __DIR__ . '/../libs/VisualDashboard.php';
 
 class EnergyAnalyzer extends IPSModuleStrict
 {
@@ -76,6 +77,10 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
+        if (method_exists($this, 'SetVisualizationType')) {
+            $this->SetVisualizationType(defined('INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN')
+                ? INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN : 1);
+        }
         $this->SetTimerInterval('ContinueAnalysis', $this->ReadPropertyBoolean('AutoContinue') ?
             max(5, min(120, $this->ReadPropertyInteger('UpdateMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueApplianceAnalysis', $this->ReadPropertyBoolean('AutoContinueAppliances') ?
@@ -85,7 +90,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.2.4: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.0: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
@@ -169,12 +174,272 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessNext($id);'],
             ['type' => 'Button', 'caption' => 'Ergebnis anzeigen', 'onClick' => 'echo SEA_GetProfile($id);'],
             ['type' => 'Button', 'caption' => 'Plausibilitaetsbericht anzeigen', 'onClick' => 'echo SEA_GetQualityReport($id);'],
+            ['type' => 'Button', 'caption' => 'Wetter und Verbrauch: nächsten Zeitabschnitt verknüpfen', 'onClick' => 'echo SEA_ProcessLinkedNext($id);'],
+            ['type' => 'Button', 'caption' => 'Temperaturabhängige Analyse anzeigen', 'onClick' => 'echo SEA_GetLinkedProfile($id);'],
+            ['type' => 'Button', 'caption' => 'Temperaturanalyse zurücksetzen', 'confirm' => 'Nur Wetter-Verknüpfungsdaten zurücksetzen?', 'onClick' => 'echo SEA_ResetLinkedAnalysis($id);'],
             ['type' => 'Button', 'caption' => 'Waschmaschine/Trockner: nächsten Rohdaten-Abschnitt analysieren', 'onClick' => 'echo SEA_ProcessApplianceNext($id);'],
             ['type' => 'Button', 'caption' => 'Wasch-/Trockengänge: Kurzbericht anzeigen', 'onClick' => 'echo SEA_GetApplianceProfile($id);'],
             ['type' => 'Button', 'caption' => 'Wasch-/Trockengänge zurücksetzen', 'confirm' => 'Nur erlernte Gerätezyklen zurücksetzen? Archiv bleibt erhalten.', 'onClick' => 'echo SEA_ResetApplianceAnalysis($id);'],
             ['type' => 'Button', 'caption' => 'Analyse zurücksetzen', 'confirm' => 'Bisherige gelernte Profile zurücksetzen? Die Archivdaten bleiben unberührt.', 'onClick' => 'echo SEA_ResetAnalysis($id);']
         ];
         return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    }
+
+    /** IP-Symcon 9.1 HTML SDK – the instance form remains fully available. */
+    public function GetVisualizationTile(): string
+    {
+        return SEMVisualDashboard::render('analyzer', $this->DashboardState());
+    }
+
+    /** Compact overview; never reads historical archive records during rendering. */
+    public function DashboardState(): array
+    {
+        $raw = json_decode($this->GetBuffer('Profile'), true);
+        $profile = is_array($raw) ? $raw : [];
+        $state = json_decode($this->GetBuffer('State'), true);
+        $state = is_array($state) ? $state : [];
+        $hourly = [];
+        foreach (['HousePower','GridPower','PvPower','WasherPower','DryerPower'] as $role) {
+            $totals = array_fill(0, 24, 0.0);
+            $counts = array_fill(0, 24, 0);
+            foreach (($profile['bins'][$role] ?? []) as $key => $stat) {
+                $parts = explode('|', (string)$key);
+                $hour = isset($parts[2]) ? (int)$parts[2] : -1;
+                $count = (int)($stat['samples'] ?? 0);
+                if ($hour < 0 || $hour > 23 || $count <= 0) { continue; }
+                $totals[$hour] += (float)($stat['mean'] ?? 0) * $count;
+                $counts[$hour] += $count;
+            }
+            $hourly[$role] = [];
+            for ($h=0; $h<24; $h++) {
+                $hourly[$role][] = $counts[$h] ? round($totals[$h] / $counts[$h], 2) : null;
+            }
+        }
+        $history = [
+            'status' => $profile['status'] ?? ($state === [] ? 'not_started' : 'partial'),
+            'rangeStart'=>$profile['rangeStart'] ?? $state['startTs'] ?? null,
+            'processedUntil'=>$profile['processedUntil'] ?? $state['nextTs'] ?? null,
+            'targetEnd'=>$profile['targetEnd'] ?? $state['endTs'] ?? null,
+            'chunks'=>$profile['chunks'] ?? $state['chunks'] ?? 0,
+            'samples'=>$profile['samples'] ?? $state['samples'] ?? [],
+            'quality'=>$profile['quality'] ?? $state['quality'] ?? [],
+            'hourly'=>$hourly
+        ];
+        $ap = json_decode($this->GetApplianceProfile(), true);
+        $ap = is_array($ap) ? $ap : [];
+        $linked = json_decode($this->GetLinkedProfile(), true);
+        $linked = is_array($linked) ? $linked : [];
+        return SEMVisualDashboard::buildState('analyzer', $this->InstanceID,
+            $this->GetConfigurationForm(), ['history'=>$history, 'appliances'=>$ap, 'linked'=>$linked]);
+    }
+
+    public function RequestAction(string $Ident, mixed $Value): void
+    {
+        if ($Ident !== 'SEM_Dashboard') {
+            throw new InvalidArgumentException('Ungültige Aktion');
+        }
+        try {
+            $r = SEMVisualDashboard::parseRequest($Value);
+            $action = $r['action'];
+            if (in_array($action, ['reset','resetAppliances','resetLinked'], true)
+                && ($r['confirmed'] ?? false) !== true) {
+                throw new InvalidArgumentException('Zurücksetzen muss bestätigt werden');
+            }
+            $response = match ($action) {
+                'refresh' => ['status'=>'ok'],
+                'search' => SEMVisualDashboard::searchObjects('analyzer', $this->GetConfigurationForm(), $r),
+                'save' => SEMVisualDashboard::saveConfiguration($this->InstanceID, 'analyzer',
+                    $this->GetConfigurationForm(), $r),
+                'checkSources' => json_decode($this->CheckSources(), true, 512, JSON_THROW_ON_ERROR),
+                'findCandidates' => json_decode($this->FindArchiveCandidates(), true, 512, JSON_THROW_ON_ERROR),
+                'findAlternatives' => json_decode($this->FindArchiveAlternatives(), true, 512, JSON_THROW_ON_ERROR),
+                'process' => json_decode($this->ProcessNext(), true, 512, JSON_THROW_ON_ERROR),
+                'profile' => ['status'=>'ok','note'=>'Diagramme im Tab Diagramme & Ergebnisse aktualisiert'],
+                'quality' => json_decode($this->GetQualityReport(), true, 512, JSON_THROW_ON_ERROR),
+                'linked' => json_decode($this->ProcessLinkedNext(), true, 512, JSON_THROW_ON_ERROR),
+                'linkedProfile' => json_decode($this->GetLinkedProfile(), true, 512, JSON_THROW_ON_ERROR),
+                'processAppliances' => json_decode($this->ProcessApplianceNext(), true, 512, JSON_THROW_ON_ERROR),
+                'applianceProfile' => json_decode($this->GetApplianceProfile(), true, 512, JSON_THROW_ON_ERROR),
+                'reset' => json_decode($this->ResetAnalysis(), true, 512, JSON_THROW_ON_ERROR),
+                'resetAppliances' => json_decode($this->ResetApplianceAnalysis(), true, 512, JSON_THROW_ON_ERROR),
+                'resetLinked' => json_decode($this->ResetLinkedAnalysis(), true, 512, JSON_THROW_ON_ERROR),
+                default => throw new InvalidArgumentException('Nicht zugelassener Befehl: ' . $action)
+            };
+            $this->UpdateVisualizationValue(['type'=>'state','action'=>$action,
+                'state'=>$this->DashboardState(), 'response'=>$response,
+                'message'=>'Aktion abgeschlossen: ' . $action]);
+        } catch (Throwable $e) {
+            $this->UpdateVisualizationValue(['type'=>'error','message'=>$e->getMessage()]);
+        }
+    }
+
+    private function pushDashboardState(): void
+    {
+        if (method_exists($this, 'UpdateVisualizationValue')) {
+            try {
+                $this->UpdateVisualizationValue(['type'=>'state','action'=>'background',
+                    'state'=>$this->DashboardState(), 'message'=>'Analyse aktualisiert.']);
+            } catch (Throwable $e) {
+                if (method_exists($this, 'SendDebug')) { $this->SendDebug('Dashboard', $e->getMessage(), 0); }
+            }
+        }
+    }
+
+    /**
+     * Read-only, independent temperature/house-load alignment in a bounded window.
+     * An hourly bin is used only if BOTH the house and outdoor measurements exist.
+     * Older archive IDs fill missing hours; overlapping measurements are never added.
+     */
+    public function ProcessLinkedNext(): string
+    {
+        $archive = $this->archive();
+        if ($archive <= 0) { return $this->json(['status'=>'unavailable','reason'=>'archive_missing']); }
+        try { $groups = $this->configuredSources(); $rules = $this->plausibilityRules(); }
+        catch (Throwable $e) { return $this->json(['status'=>'unavailable','reason'=>'invalid_source_configuration','message'=>$e->getMessage()]); }
+        $sourceCheck = json_decode($this->CheckSources(), true);
+        if (!is_array($sourceCheck) || !isset($sourceCheck['sources']['HousePower'], $sourceCheck['sources']['OutsideC'])) {
+            return $this->json(['status'=>'unavailable','reason'=>'house_or_outside_archive_missing']);
+        }
+        $roles = ['HousePower','OutsideC','HotWaterC','FlowC','ReturnC','WasherPower','DryerPower','GridPower'];
+        $available = [];
+        foreach ($roles as $role) {
+            $valid = [];
+            foreach (($sourceCheck['sources'][$role]['selectedVariables'] ?? []) as $info) {
+                if (($info['usable'] ?? false) === true) { $valid[(int)$info['id']] = $info; }
+            }
+            foreach (($groups[$role] ?? []) as $def) {
+                if (isset($valid[(int)$def['id']])) {
+                    $def['firstArchiveTs'] = (int)($valid[(int)$def['id']]['firstArchiveTs'] ?? 0);
+                    $def['lastArchiveTs'] = (int)($valid[(int)$def['id']]['lastArchiveTs'] ?? 0);
+                    $available[$role][] = $def;
+                }
+            }
+        }
+        if (empty($available['HousePower']) || empty($available['OutsideC'])) {
+            return $this->json(['status'=>'unavailable','reason'=>'house_or_outside_archive_missing']);
+        }
+        $now = intdiv(time(), 3600) * 3600;
+        $years = max(1,min(10,$this->ReadPropertyInteger('HistoryYears')));
+        $from = strtotime('-'.$years.' years', $now);
+        if ($from === false) { return $this->json(['status'=>'unavailable','reason'=>'invalid_window']); }
+        $from = intdiv($from, 3600) * 3600;
+        // Skip initial years without any overlapping house/outdoor history.
+        $from = max($from, min(array_column($available['HousePower'],'firstArchiveTs')),
+            min(array_column($available['OutsideC'],'firstArchiveTs')));
+        $from = intdiv($from + 3599, 3600) * 3600;
+        $fingerprint = hash('sha256', $this->json([
+            'model'=>'weather-house-linked-v1','archive'=>$archive,'years'=>$years,
+            'sources'=>$groups,'quality'=>$rules,
+            'enabled'=>$this->ReadPropertyBoolean('EnableQualityFiltering')
+        ]));
+        $state = json_decode($this->GetBuffer('LinkedState'), true);
+        if (!is_array($state)) {
+            $state = ['fingerprint'=>$fingerprint,'rangeStart'=>$from,'nextTs'=>$from,
+                'targetEnd'=>$now,'chunks'=>0,'pairs'=>0,'temperatureBins'=>[],
+                'skipped'=>[],'warmWaterRises'=>0];
+        }
+        if (($state['fingerprint'] ?? '') !== $fingerprint) {
+            return $this->json(['status'=>'unavailable','reason'=>'configuration_changed_reset_required',
+                'note'=>'Wetter-Verknüpfung zurücksetzen, dann erneut verarbeiten.']);
+        }
+        if ($state['nextTs'] >= $state['targetEnd']) { return $this->GetLinkedProfile(); }
+        $start = (int)$state['nextTs'];
+        $end = min((int)$state['targetEnd'], $start + min(14,max(1,$this->ReadPropertyInteger('ChunkDays'))) * 86400);
+        $hourly = [];
+        foreach ($available as $role => $defs) {
+            usort($defs, static fn(array $a,array $b): int => (int)$b['priority'] <=> (int)$a['priority']);
+            $chosen = [];
+            $rule = SEMArchivePlausibility::ruleFor($role, $rules);
+            foreach ($defs as $def) {
+                $queryStart = max($start,(int)$def['fromTs'],(int)$def['firstArchiveTs']);
+                $queryEnd = min($end,(int)$def['toTs'],(int)$def['lastArchiveTs']+3600);
+                if ($queryStart >= $queryEnd) { continue; }
+                try {
+                    $records = AC_GetAggregatedValues($archive, (int)$def['id'], 0, $queryStart, $queryEnd-1, 0);
+                } catch (Throwable $e) {
+                    return $this->json(['status'=>'unavailable','reason'=>'archive_read_failed',
+                        'role'=>$role,'variableId'=>$def['id'],'message'=>$e->getMessage()]);
+                }
+                if (!is_array($records)) {
+                    return $this->json(['status'=>'unavailable','reason'=>'invalid_archive_response','role'=>$role]);
+                }
+                foreach ($records as $record) {
+                    $ts = (int)($record['TimeStamp'] ?? 0);
+                    if ($ts < $start || $ts >= $end || $ts < $queryStart || $ts >= $queryEnd
+                        || isset($chosen[$ts]) || !is_numeric($record['Avg'] ?? null)) { continue; }
+                    $value = (float)$record['Avg'] * (float)$def['scale'];
+                    if (!is_finite($value) ||
+                        ($this->ReadPropertyBoolean('EnableQualityFiltering') &&
+                        SEMArchivePlausibility::aggregateIssue($record,$value,(float)$def['scale'],$rule,null,null) !== null)) {
+                        $state['skipped'][$role] = ($state['skipped'][$role] ?? 0)+1;
+                        continue;
+                    }
+                    $chosen[$ts] = round($value, 4);
+                }
+            }
+            $hourly[$role] = $chosen;
+        }
+        for ($ts=$start;$ts<$end;$ts+=3600) {
+            if (!isset($hourly['HousePower'][$ts],$hourly['OutsideC'][$ts])) { continue; }
+            $house = (float)$hourly['HousePower'][$ts];
+            $outside = (float)$hourly['OutsideC'][$ts];
+            if ($house < 0 || !is_finite($outside)) { continue; }
+            $lower = max(-40,min(40,(int)floor($outside/5)*5));
+            $key = (string)$lower;
+            if (!isset($state['temperatureBins'][$key])) {
+                $state['temperatureBins'][$key] = ['count'=>0,'houseTotalW'=>0.0,'baseTotalW'=>0.0,'baseCount'=>0];
+            }
+            $bin = &$state['temperatureBins'][$key];
+            $bin['count']++;$bin['houseTotalW'] += $house;
+            if (isset($hourly['WasherPower'][$ts],$hourly['DryerPower'][$ts])) {
+                $bin['baseTotalW'] += max(0.0,$house-(float)$hourly['WasherPower'][$ts]-(float)$hourly['DryerPower'][$ts]);
+                $bin['baseCount']++;
+            }
+            unset($bin);
+            $state['pairs']++;
+            if (isset($hourly['HotWaterC'][$ts],$hourly['HotWaterC'][$ts-3600]) &&
+                $hourly['HotWaterC'][$ts] - $hourly['HotWaterC'][$ts-3600] >= 1.5) {
+                $state['warmWaterRises']++;
+            }
+        }
+        $state['nextTs']=$end;$state['chunks']++;
+        $this->SetBuffer('LinkedState', $this->json($state));
+        $this->pushDashboardState();
+        return $this->json(['status'=>$end >= $state['targetEnd']?'completed':'partial',
+            'processedUntil'=>$end,'targetEnd'=>$state['targetEnd'],
+            'chunks'=>$state['chunks'],'pairedHours'=>$state['pairs'],
+            'excludedAggregateSamples'=>$state['skipped']]);
+    }
+
+    public function GetLinkedProfile(): string
+    {
+        $state = json_decode($this->GetBuffer('LinkedState'), true);
+        if (!is_array($state)) { return $this->json(['status'=>'not_started']); }
+        $bins = [];
+        ksort($state['temperatureBins'], SORT_NUMERIC);
+        foreach ($state['temperatureBins'] as $key => $stat) {
+            $n = (int)$stat['count'];
+            if ($n <= 0) { continue; }
+            $baseCount = (int)$stat['baseCount'];
+            $bins[] = ['range'=>$key.' bis '.((int)$key+5).' °C','count'=>$n,
+                'houseW'=>round((float)$stat['houseTotalW']/$n,1),
+                'baseW'=>$baseCount>0?round((float)$stat['baseTotalW']/$baseCount,1):null];
+        }
+        return $this->json([
+            'status'=>$state['nextTs'] >= $state['targetEnd']?'completed':'partial',
+            'rangeStart'=>$state['rangeStart'],'processedUntil'=>$state['nextTs'],
+            'targetEnd'=>$state['targetEnd'],'chunks'=>$state['chunks'],
+            'pairedHours'=>$state['pairs'],'warmWaterRises'=>$state['warmWaterRises'],
+            'temperatureBins'=>$bins,'skipped'=>$state['skipped'],
+            'note'=>'Temperatur/Verbrauch-Korrelation, noch keine kausale Wärmepumpenerkennung. Bereinigung von Wasch-/Trocknerleistung nur bei vorhandener gemeinsamer Stundenmessung.']
+        );
+    }
+
+    public function ResetLinkedAnalysis(): string
+    {
+        $this->SetBuffer('LinkedState','');
+        $this->pushDashboardState();
+        return $this->json(['status'=>'reset','note'=>'Wetter-Zusammenhänge gelöscht, Originalarchiv unverändert.']);
     }
 
     /**

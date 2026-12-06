@@ -1,0 +1,206 @@
+<div class="sem-root" id="sem-root">
+  <style>
+    .sem-root{--bg:#101514;--surface:#18201e;--surface2:#222c29;--line:#35443e;--text:#f0f7f3;--muted:#a9bcb2;--green:#57d79c;--yellow:#f6cb75;--blue:#8ebdf5;--red:#f5998c; color:var(--text);background:var(--bg);font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;max-width:100%;margin:0 auto;border-radius:12px;overflow:hidden;min-width:0;color-scheme:dark;}
+    .sem-root *{box-sizing:border-box}.sem-root button,.sem-root input,.sem-root select,.sem-root textarea{font:inherit}
+    .sem-root button{cursor:pointer;min-height:38px;border:1px solid var(--line);border-radius:8px;color:var(--text);background:var(--surface2);padding:8px 12px}
+    .sem-root button:hover{border-color:var(--green)} .sem-root button:focus-visible,.sem-root input:focus-visible,.sem-root select:focus-visible,.sem-root summary:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+    .sem-root button.primary{background:#21573f;color:#f5fff9;border-color:#368461;font-weight:650}
+    .sem-root button.warn{border-color:#9c7350;color:var(--yellow)} .sem-root button:disabled{opacity:.5;cursor:default}
+    .sem-top{padding:18px 18px 12px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;background:linear-gradient(115deg,#182c23,#121916 75%)}
+    .sem-mark{font-size:11px;text-transform:uppercase;letter-spacing:1.6px;color:var(--green);font-weight:750}.sem-title{font-size:23px;letter-spacing:-.7px;font-weight:750;margin:3px 0}.sem-sub{color:var(--muted);font-size:12px}
+    .sem-badge{border-radius:30px;border:1px solid var(--line);padding:4px 11px;color:var(--muted);display:inline-flex;gap:7px;align-items:center;font-size:12px;font-weight:600}
+    .sem-dot{width:7px;height:7px;background:var(--green);border-radius:50%}.sem-dot.partial{background:var(--yellow)} .sem-dot.error{background:var(--red)}
+    .sem-tabs{display:flex;gap:2px;overflow:auto;background:var(--surface);padding:0 10px;border-bottom:1px solid var(--line)}
+    .sem-tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--muted);padding:12px 13px;white-space:nowrap;min-height:42px}
+    .sem-tabs button.active{border-bottom-color:var(--green);color:var(--green);font-weight:700}
+    .sem-body{padding:16px;min-width:0}.sem-panel[hidden]{display:none}.sem-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+    .sem-card{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:15px;min-width:0}
+    .sem-card h3{margin:0 0 10px;font-size:15px}.sem-small{font-size:12px;color:var(--muted)}
+    .sem-kpi-label{font-size:12px;color:var(--muted)}.sem-kpi-value{font-size:25px;font-weight:750;line-height:1.15;margin:6px 0;white-space:nowrap}
+    .sem-kpi-value em{font-size:12px;font-style:normal;color:var(--muted);font-weight:500}
+    .sem-flow{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(120px,.8fr) minmax(0,1fr);gap:10px;align-items:center;margin-bottom:12px}
+    .sem-flow-left,.sem-flow-right{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+    .sem-flow-right{grid-template-columns:1fr}
+    .sem-flow-node{padding:10px 9px;border-radius:9px;background:var(--surface);border:1px solid var(--line);min-width:0}
+    .sem-flow-node strong{display:block;font-size:19px;line-height:1.35;overflow-wrap:anywhere}
+    .sem-flow-label{font-size:11px;color:var(--muted);display:block}
+    .sem-flow-center{text-align:center;background:#183c2b;border-color:#41765d;position:relative}
+    .sem-flow-center:before,.sem-flow-center:after{content:'';position:absolute;top:50%;height:2px;background:#568a6e;width:10px}
+    .sem-flow-center:before{right:100%}.sem-flow-center:after{left:100%}
+    @media(max-width:620px){.sem-flow{grid-template-columns:1fr}.sem-flow-center:before,.sem-flow-center:after{display:none}.sem-flow-left{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    .sem-row{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap}.sem-row + .sem-row{margin-top:8px}
+    .sem-section{margin:18px 0 10px;font-weight:730;font-size:16px}.sem-muted{color:var(--muted)}
+    .sem-chart-wrap{width:100%;overflow-x:auto;border-radius:10px}.sem-chart{width:100%;min-width:550px;height:auto;display:block}
+    .sem-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:7px 0}.sem-legend span:before{content:'';display:inline-block;width:11px;height:3px;margin:0 6px 3px 0;background:var(--blue)}.sem-legend span.pv:before{background:var(--green)}.sem-legend span.flex:before{background:var(--yellow)}
+    .sem-table-wrap{overflow-x:auto;width:100%;border:1px solid var(--line);border-radius:10px}.sem-table{border-collapse:collapse;width:100%;font-size:12px}.sem-table th,.sem-table td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}.sem-table th{color:var(--muted);font-weight:600;background:#222d28}.sem-table tr:last-child td{border-bottom:0}.sem-table .number{text-align:right;font-variant-numeric:tabular-nums}
+    .sem-form details{border:1px solid var(--line);border-radius:10px;background:var(--surface);margin-bottom:9px;overflow:hidden}.sem-form summary{padding:14px 15px;font-weight:720;cursor:pointer;background:var(--surface2)}
+    .sem-form-inner{padding:12px 14px}.sem-form-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:11px}
+    .sem-field{display:flex;flex-direction:column;gap:5px;min-width:0}.sem-field label{font-size:12px;color:var(--muted);line-height:1.3}
+    .sem-field input,.sem-field select,.sem-field textarea,.sem-searchbar input{width:100%;min-height:39px;border:1px solid var(--line);border-radius:7px;background:#0f1714;color:var(--text);padding:8px 10px;font-size:14px}
+    .sem-field .sem-inline{display:flex;gap:6px;min-width:0}.sem-field .sem-inline input{min-width:0}
+    .sem-field .sem-check{display:flex;align-items:center;gap:9px;padding:8px 0;min-height:39px}.sem-field .sem-check input{width:20px;height:20px;min-height:20px;accent-color:var(--green)}
+    .sem-note{border-left:3px solid #536d5e;padding:5px 10px;margin:10px 0;font-size:12px;color:var(--muted)}
+    .sem-list{grid-column:1/-1}.sem-list .sem-table input,.sem-list .sem-table select{width:100%;min-width:76px;font-size:12px;padding:7px;background:#101b15;color:var(--text);border:1px solid var(--line);border-radius:7px}
+    .sem-list .sem-table th{font-size:11px}.sem-list button{font-size:12px}.sem-config-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:15px 0 0}.sem-unsaved{font-size:12px;color:var(--yellow)}
+    .sem-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:10px}.sem-action{border:1px solid var(--line);background:var(--surface);border-radius:9px;padding:12px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+    .sem-action p{margin:0;font-size:12px;color:var(--muted);max-width:300px}.sem-action b{font-size:13px}
+    .sem-progress{height:9px;background:var(--surface2);border-radius:12px;overflow:hidden;margin:12px 0 5px}.sem-progress > span{height:100%;display:block;background:var(--green);border-radius:12px;max-width:100%}
+    .sem-output{background:#0b1410;border:1px solid var(--line);border-radius:8px;margin:12px 0 0;padding:12px;overflow:auto;max-height:280px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+    .sem-alert{border-left:3px solid var(--yellow);padding:10px 12px;background:#382e1a;border-radius:5px;color:#ffe9b6;font-size:12px;margin:12px 0}
+    .sem-modal{position:relative;background:var(--surface2);border:1px solid var(--green);padding:16px;border-radius:12px;margin:12px 0}.sem-searchbar{display:flex;gap:8px;flex-wrap:wrap}.sem-searchbar input{flex:1;min-width:120px}.sem-search-result{display:flex;gap:9px;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.sem-search-result span{min-width:0;font-size:12px}
+    .sem-mini{display:inline-block;padding:2px 6px;border-radius:5px;color:var(--muted);font-size:11px;background:var(--surface2)}
+    @media(max-width:520px){.sem-top{padding:14px}.sem-title{font-size:19px}.sem-body{padding:10px}.sem-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.sem-card{padding:11px}.sem-kpi-value{font-size:21px}.sem-form-fields{grid-template-columns:1fr}.sem-tabs button{padding:10px}}
+    @media(prefers-reduced-motion:no-preference){.sem-root button,.sem-root summary{transition:border-color .15s,background .15s}}
+  </style>
+  <header class="sem-top">
+    <div><div class="sem-mark">SY-Electric · Energieanalyse</div><div class="sem-title" id="sem-title">Energieübersicht</div><div class="sem-sub" id="sem-subtitle">Lese-Modus · keine Geräte werden geschaltet</div></div>
+    <div class="sem-row"><span class="sem-badge" id="sem-status"><span class="sem-dot partial"></span>Keine Daten</span><button type="button" id="sem-refresh" title="Daten neu anzeigen">↻ Aktualisieren</button></div>
+  </header>
+  <nav class="sem-tabs" id="sem-tabs" aria-label="Ansichten">
+    <button type="button" class="active" data-tab="overview">Übersicht</button>
+    <button type="button" data-tab="analysis">Diagramme &amp; Ergebnisse</button>
+    <button type="button" data-tab="settings">Einstellungen</button>
+    <button type="button" data-tab="actions">Werkzeuge</button>
+  </nav>
+  <div class="sem-body">
+    <div id="sem-notice" role="status" aria-live="polite"></div>
+    <section id="sem-view-overview" class="sem-panel"></section>
+    <section id="sem-view-analysis" class="sem-panel" hidden></section>
+    <section id="sem-view-settings" class="sem-panel" hidden><div id="sem-search-layer"></div><div class="sem-form" id="sem-config"></div><div class="sem-config-actions"><button type="button" class="primary" id="sem-save">Änderungen übernehmen</button><button type="button" id="sem-discard">Verwerfen</button><span class="sem-unsaved" id="sem-dirty"></span></div></section>
+    <section id="sem-view-actions" class="sem-panel" hidden><p class="sem-small">Analyse- und Diagnosefunktionen der Instanzkonfiguration. Archivdaten und fremde Geräte werden nicht verändert.</p><div class="sem-actions" id="sem-actions"></div><div id="sem-response"></div></section>
+  </div>
+  <script>
+    (function(){
+      'use strict';
+      const boot=/*__SEM_BOOTSTRAP__*/null;
+      const root=document.getElementById('sem-root');
+      if(root.dataset.initialized==='yes')return;root.dataset.initialized='yes';
+      let state=boot.state,dirty={},tab='overview',searchTarget=null,pending=false;
+      const kind=boot.kind, fmt=(v,d=0)=>Number.isFinite(Number(v))&&v!==null&&v!==''?new Intl.NumberFormat('de-DE',{maximumFractionDigits:d}).format(Number(v)):'–';
+      const date=t=>Number.isFinite(Number(t))&&Number(t)>0?new Date(Number(t)*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'–';
+      const elm=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=String(txt);return e;};
+      const node=id=>root.querySelector('#'+id);const overview=()=>state.overview||{};
+      const notice=(msg,bad=false)=>{const n=node('sem-notice');n.textContent=msg;n.className=msg?('sem-alert'+(bad?' sem-error':'')):'';};
+      function send(action,more={}){if(pending)return;pending=true;node('sem-refresh').disabled=true;notice('Anfrage wird ausgeführt …');const msg=JSON.stringify(Object.assign({action},more));try{requestAction('SEM_Dashboard',msg);}catch(e){pending=false;node('sem-refresh').disabled=false;notice('Aktion konnte nicht gesendet werden: '+e.message,true);}}
+      function objectLabel(value){if(value===null||value===undefined)return '–';return typeof value==='string'?value:JSON.stringify(value);}
+      function setTab(name){tab=name;root.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['overview','analysis','settings','actions'].forEach(v=>node('sem-view-'+v).hidden=v!==name);if(name==='settings')renderSettings();}
+      root.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));
+      node('sem-refresh').addEventListener('click',()=>{if(Object.keys(dirty).length && !confirm('Ungespeicherte Eingaben verwerfen und neu laden?'))return;dirty={};send('refresh');});
+      node('sem-save').addEventListener('click',()=>{if(!Object.keys(dirty).length){notice('Keine Änderungen vorhanden.');return;}if(!confirm(Object.keys(dirty).length+' Konfigurationseinträge in Symcon speichern?'))return;send('save',{revision:state.revision,changes:dirty});});
+      node('sem-discard').addEventListener('click',()=>{if(Object.keys(dirty).length&&!confirm('Alle ungespeicherten Eingaben verwerfen?'))return;dirty={};renderSettings();notice('Eingaben verworfen.');});
+      function badge(st){const b=node('sem-status');b.textContent='';const dot=elm('span','sem-dot'+(st==='ok'||st==='completed'?'':(st==='partial'?' partial':' error')));b.append(dot,document.createTextNode(st==='ok'?'Bereit':st==='completed'?'Fertig':st==='partial'?'Teilweise gültig':st==='not_started'?'Noch nicht gestartet':st==='unavailable'?'Nicht verfügbar':(st||'Keine Daten')));}
+      function card(label,value,unit,foot){const c=elm('div','sem-card');c.append(elm('div','sem-kpi-label',label));const v=elm('div','sem-kpi-value');v.append(document.createTextNode(value));if(unit)v.append(elm('em','', ' '+unit));c.append(v);if(foot)c.append(elm('div','sem-small',foot));return c;}
+      function addSection(parent,title){const h=elm('h2','sem-section',title);parent.append(h);return h;}
+      function showIssues(parent,issues){if(!Array.isArray(issues)||!issues.length)return;const d=elm('div','sem-alert',issues.join(' · '));parent.append(d);}
+      function renderFlowSchematic(parent,live){
+        addSection(parent,'Energiefluesse und Messpunkte');
+        const box=elm('div','sem-flow');
+        const sources=elm('div','sem-flow-left');
+        const entry=(label,value,unit,tip)=>{const n=elm('div','sem-flow-node');n.append(elm('span','sem-flow-label',label));n.append(elm('strong','',fmt(value)+' '+unit));if(tip)n.append(elm('div','sem-small',tip));return n;};
+        sources.append(entry('PV-Erzeugung',live.pvPowerW,'W'),entry('Netzleistung',live.gridPowerW,'W'));
+        sources.append(entry('BYD Speicher',live.batteryPowerW,'W','Leistung mit Quellvorzeichen'),entry('EcoFlow Gruppe',live.ecoflowPowerW,'W','Beide AC-Speicher zusammen'));
+        const center=entry('Haus Gesamtverbrauch',live.houseTotalW,'W','Saldierte Gesamt-Hausmessung');center.classList.add('sem-flow-center');
+        const loads=elm('div','sem-flow-right');
+        loads.append(entry('Wallbox',live.wallboxW,'W'),entry('Waschmaschine',live.washerW,'W'),entry('Trockner',live.dryerW,'W'));
+        box.append(sources,center,loads);parent.append(box);
+        parent.append(elm('div','sem-small','Schematische Messpunkte: Hausgeraete sind bereits im Gesamtverbrauch enthalten. Speicher- und Netzvorzeichen werden nicht automatisch als Flussrichtung gedeutet; keine Summenbildung aus ungeklaerten Messpunkten.'));
+      }
+      function renderOverview(){
+        const box=node('sem-view-overview');box.textContent='';const ov=overview();
+        if(kind==='manager'){
+          const diag=ov.diagnostic||{},snap=ov.snapshot||{},live=ov.current||{};
+          addSection(box,'Aktuelle Energie & Speicher');
+          const g=elm('div','sem-grid');
+          g.append(card('PV · aktuelle Erzeugung',fmt(live.pvPowerW??diag.pvCurrentW), 'W','gemessene PV-Istleistung'));
+          g.append(card('Haus · Gesamtverbrauch',fmt(live.houseTotalW??diag.houseTotalCurrentW), 'W','inkl. Waschmaschine und Trockner'));
+          g.append(card('Netzleistung',fmt(live.gridPowerW??diag.gridW),'W','Vorzeichen gemäß Variablendefinition'));
+          g.append(card('Waschmaschine',fmt(live.washerW??diag.washerW),'W'));
+          g.append(card('Trockner',fmt(live.dryerW??diag.dryerW),'W'));
+          g.append(card('BYD Ladezustand',fmt(live.batterySoc??diag.batterySoc,1),'%'));
+          g.append(card('EcoFlow Gruppe',fmt(live.ecoflowSoc??diag.ecoflowSoc,1),'%','beide Stream 5000 AC zusammen'));
+          g.append(card('Gültige Prognosefenster',fmt(diag.usableSlots),'von '+fmt((snap.slots||[]).length)));
+          g.append(card('Hausarchiv',fmt(diag.historicalHouseHourlySamples),'Stunden'));
+          box.append(g);box.append(elm('div','sem-small','Messwerte bei Aktualisieren neu gelesen · Stand: '+date(live.measuredAt)));showIssues(box,snap.issues);
+          renderFlowSchematic(box,live);
+          addSection(box,'Stundenprognose');renderForecastChart(box,snap.slots||[]);
+          const b=elm('div','sem-row');b.style.marginTop='12px';const rec=elm('button','primary','Prognose neu berechnen');rec.addEventListener('click',()=>send('recalculate'));b.append(rec,elm('span','sem-small','Letzte Berechnung: '+date(diag.builtAt)));box.append(b);
+          if(diag.storageConfigured===false)box.append(elm('div','sem-alert','Speicherplanung ist unvollständig – kein flexibles Budget freigeben.'));
+        }else{
+          const hist=ov.history||{},ap=ov.appliances||{},samples=hist.samples||{};
+          addSection(box,'Historische Analyse');const g=elm('div','sem-grid');
+          g.append(card('Archivabschnitte',fmt(hist.chunks),'bearbeitet'));
+          g.append(card('Hausleistungs-Stunden',fmt(samples.HousePower),'verwertbar'));
+          g.append(card('Außentemperatur-Stunden',fmt(samples.OutsideC),'verwertbar'));
+          g.append(card('Waschprogramme',fmt(ap.washer?.cycles),'erkannt'));
+          g.append(card('Trocknungsprogramme',fmt(ap.dryer?.cycles),'erkannt'));
+          box.append(g);showProgress(box,hist,'Archiv-Fortschritt');showProgress(box,ap,'Geräte-Fortschritt');
+          addSection(box,'Durchschnittlicher Tagesverlauf');renderHourlyChart(box,hist.hourly||{});
+          const b=elm('div','sem-row');b.style.marginTop='12px';
+          const a=elm('button','primary','Nächsten Archivabschnitt analysieren');a.addEventListener('click',()=>send('process'));b.append(a);
+          const c=elm('button','','Gerätezyklen analysieren');c.addEventListener('click',()=>send('processAppliances'));b.append(c);box.append(b);
+        }
+      }
+      function showProgress(parent,data,label){const start=Number(data.rangeStart||0),current=Number(data.processedUntil||0),end=Number(data.targetEnd||0);const ratio=end>start?Math.max(0,Math.min(1,(current-start)/(end-start))):0;const div=elm('div','sem-card');div.style.marginTop='12px';div.append(elm('div','sem-row',label+' · '+fmt(ratio*100,1)+' %'));const bg=elm('div','sem-progress');const fill=elm('span');fill.style.width=(ratio*100).toFixed(1)+'%';bg.append(fill);div.append(bg,elm('div','sem-small',date(current)+' / '+date(end)));parent.append(div);}
+      function chart(parent, data, series, title, labels){const cardEl=elm('div','sem-card');cardEl.append(elm('h3','',title));if(!data.length){cardEl.append(elm('p','sem-muted','Noch keine auswertbaren Daten vorhanden.'));parent.append(cardEl);return;}
+        const legend=elm('div','sem-legend');series.forEach((s,i)=>{const span=elm('span',s.id==='pv'?'pv':s.id==='flex'?'flex':'',s.label);span.style.setProperty('--sem-color',s.color);legend.append(span);});cardEl.append(legend);
+        const w=800,h=240,l=48,r=13,t=12,b=34,values=series.flatMap(s=>data.map(row=>Number(row[s.key])).filter(Number.isFinite));let max=Math.max(100, ...values.filter(x=>x>=0));max=Math.ceil(max/500)*500;const NS='http://www.w3.org/2000/svg';const svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.classList.add('sem-chart');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);const xx=i=>l+(data.length===1?.5:i/(data.length-1))*(w-l-r),yy=v=>t+(1-Math.max(0,v)/max)*(h-t-b);
+        for(let i=0;i<5;i++){const y=t+i*(h-t-b)/4;const line=document.createElementNS(NS,'line');line.setAttribute('x1',l);line.setAttribute('x2',w-r);line.setAttribute('y1',y);line.setAttribute('y2',y);line.setAttribute('stroke','#334139');svg.append(line);const text=document.createElementNS(NS,'text');text.setAttribute('x',l-5);text.setAttribute('y',y+4);text.setAttribute('font-size','12');text.setAttribute('fill','#b2c4ba');text.setAttribute('text-anchor','end');text.textContent=fmt((4-i)*max/4);svg.append(text);}
+        series.forEach(s=>{const points=data.map((row,i)=>Number.isFinite(Number(row[s.key]))&&row[s.key]!==null?xx(i)+','+yy(Number(row[s.key])):null);let run=[];const flush=()=>{if(run.length>1){const poly=document.createElementNS(NS,'polyline');poly.setAttribute('points',run.join(' '));poly.setAttribute('fill','none');poly.setAttribute('stroke',s.color);poly.setAttribute('stroke-width','3');poly.setAttribute('stroke-linecap','round');poly.setAttribute('stroke-linejoin','round');svg.append(poly);}run=[];};points.forEach(p=>p===null?flush():run.push(p));flush();});
+        for(const i of [0,Math.floor((data.length-1)/2),data.length-1]){const e=document.createElementNS(NS,'text');e.setAttribute('x',xx(i));e.setAttribute('y',h-8);e.setAttribute('text-anchor','middle');e.setAttribute('font-size','12');e.setAttribute('fill','#b2c4ba');e.textContent=labels(i);svg.append(e);}
+        const wrap=elm('div','sem-chart-wrap');wrap.append(svg);cardEl.append(wrap);parent.append(cardEl);
+      }
+      function renderForecastChart(parent,slots){const rows=slots.filter(s=>s.pvW!==null||s.houseW!==null).map(s=>({start:s.startTs,pv:s.pvW,house:s.houseW,flex:s.availableFlexibleW}));chart(parent,rows,[{key:'pv',label:'PV',color:'#57d79c',id:'pv'},{key:'house',label:'Haus',color:'#8ebdf5',id:'house'},{key:'flex',label:'Flexibel',color:'#f6cb75',id:'flex'}],'Erzeugung, Verbrauch und freies Budget (W)',i=>date(rows[i].start).slice(-5));}
+      function renderHourlyChart(parent,hourly){let rows=[];for(let i=0;i<24;i++)rows.push({hour:i,house:hourly.HousePower?.[i]??null,pv:hourly.PvPower?.[i]??null,washer:hourly.WasherPower?.[i]??null,dryer:hourly.DryerPower?.[i]??null});chart(parent,rows,[{key:'house',label:'Haus',color:'#8ebdf5'},{key:'pv',label:'PV',color:'#57d79c',id:'pv'}],'Historisches Stundenprofil (W)',i=>String(rows[i].hour).padStart(2,'0')+':00');}
+      function table(parent,cols,rows,empty='Noch keine Werte verfügbar'){const wrap=elm('div','sem-table-wrap');const t=elm('table','sem-table');const tr=elm('tr');cols.forEach(c=>tr.append(elm('th','',c[1])));const thead=elm('thead');thead.append(tr);t.append(thead);const body=elm('tbody');if(!rows.length){const rr=elm('tr'),cell=elm('td','',empty);cell.colSpan=cols.length;rr.append(cell);body.append(rr);}rows.forEach(row=>{const tr=elm('tr');cols.forEach(c=>{const td=elm('td',c[2]?'number':'',objectLabel(row[c[0]]??'–'));tr.append(td);});body.append(tr);});t.append(body);wrap.append(t);parent.append(wrap);}
+      function renderAnalysis(){const box=node('sem-view-analysis');box.textContent='';const ov=overview();if(kind==='manager'){
+          const snap=ov.snapshot||{},diag=ov.diagnostic||{};addSection(box,'Prognose der nächsten Stunden');renderForecastChart(box,snap.slots||[]);
+          const slots=(snap.slots||[]).map(s=>({time:date(s.startTs),pv:fmt(s.pvW),house:fmt(s.houseW),storage:fmt(s.storageChargeW),free:fmt(s.availableFlexibleW),quality:s.valid?'✓ '+s.quality:'– ungültig'}));
+          table(box,[['time','Beginn'],['pv','PV (W)',true],['house','Haus (W)',true],['storage','Speicher (W)',true],['free','Flexibel (W)',true],['quality','Qualität']],slots);
+          addSection(box,'Quellen- und Prognosediagnose');showIssues(box,snap.issues);const pre=elm('pre','sem-output',JSON.stringify(diag,null,2));box.append(pre);
+        }else{
+          const hist=ov.history||{},app=ov.appliances||{},qu=hist.quality||{},linked=ov.linked||{};
+          addSection(box,'Verbrauchsmuster');renderHourlyChart(box,hist.hourly||{});
+          addSection(box,'Wetter und Hausverbrauch');const bins=linked.temperatureBins||[];
+          table(box,[['range','Außentemperatur'],['count','Stunden',true],['houseW','Hausmittel W',true],['baseW','Ohne Wasch/Trockner W',true]],bins);
+          showProgress(box,linked,'Wetter-Verknüpfung');
+          addSection(box,'Waschmaschine und Trockner');
+          table(box,[['name','Gerät'],['cycles','Programme',true],['avgKWh','Ø Energie kWh',true],['avgMinutes','Ø Minuten',true]],[
+            {name:'Waschmaschine',cycles:app.washer?.cycles,avgKWh:fmt(app.washer?.meanEnergyKWh,2),avgMinutes:fmt(app.washer?.meanDurationMinutes,1)},
+            {name:'Trockner',cycles:app.dryer?.cycles,avgKWh:fmt(app.dryer?.meanEnergyKWh,2),avgMinutes:fmt(app.dryer?.meanDurationMinutes,1)}]);
+          addSection(box,'Qualität der Archivdaten');
+          const pairs=(qu.rejectedHours||{});table(box,[['source','Quelle'],['count','Verworfene Stunden',true]],Object.entries(pairs).map(([source,count])=>({source,count})));
+          const p=elm('pre','sem-output',JSON.stringify({quality:qu,linked:linked.issues||[]},null,2));box.append(p);
+        }}
+      function configValue(f){return Object.prototype.hasOwnProperty.call(dirty,f.name)?dirty[f.name]:f.value;}
+      function dirtyCount(){node('sem-dirty').textContent=Object.keys(dirty).length?Object.keys(dirty).length+' ungespeicherte Änderungen':'';}
+      function changed(f,val){const initial=f.value;if(JSON.stringify(initial)===JSON.stringify(val)){delete dirty[f.name];}else dirty[f.name]=val;dirtyCount();}
+      function fieldView(f){const box=elm('div','sem-field');if(f.type==='list'){box.classList.add('sem-list');renderList(box,f);return box;}
+        const label=elm('label','',f.caption);box.append(label);
+        if(f.type==='boolean'){const w=elm('div','sem-check'),inp=elm('input');inp.type='checkbox';inp.checked=!!configValue(f);inp.addEventListener('change',()=>changed(f,inp.checked));const text=elm('span','sem-small',inp.checked?'Aktiv':'Inaktiv');inp.addEventListener('change',()=>text.textContent=inp.checked?'Aktiv':'Inaktiv');w.append(inp,text);box.append(w);return box;}
+        if(f.type==='select'){const sel=elm('select');(f.options||[]).forEach(o=>{const opt=elm('option','',o.caption);opt.value=String(o.value);sel.append(opt);});sel.value=String(configValue(f)??'');sel.addEventListener('change',()=>changed(f,Number(sel.value)));box.append(sel);return box;}
+        const wrap=elm('div',f.type==='variable'||f.type==='instance'?'sem-inline':'');const input=elm('input');input.type=f.type==='number'||f.type==='variable'||f.type==='instance'?'number':'text';
+        if(input.type==='number'){input.step=f.type==='number'&&Number(f.digits||0)>0?'any':'1';if(f.minimum!==undefined)input.min=f.minimum;if(f.maximum!==undefined)input.max=f.maximum;}
+        input.value=configValue(f)??'';input.setAttribute('aria-label',f.caption);input.addEventListener('change',()=>{const v=input.type==='number'?Number(input.value):input.value;changed(f,v);});wrap.append(input);
+        if(f.type==='variable'||f.type==='instance'){const b=elm('button','','Suchen');b.type='button';b.addEventListener('click',()=>openSearch(f.name));wrap.append(b);}
+        box.append(wrap);if((f.type==='variable'||f.type==='instance')&&Number(configValue(f))>0){const t=elm('div','sem-small','#'+configValue(f));box.append(t);}return box;
+      }
+      function listRows(f){const value=configValue(f);if(Array.isArray(value))return value;try{const rows=JSON.parse(value||'[]');return Array.isArray(rows)?rows:[];}catch{return [];}}
+      function renderList(box,f){const label=elm('label','',f.caption);box.append(label);const rows=listRows(f);const wrap=elm('div','sem-table-wrap');const t=elm('table','sem-table');const thead=elm('thead'),tr=elm('tr');(f.columns||[]).forEach(c=>tr.append(elm('th','',c.caption||c.name)));tr.append(elm('th','','Aktion'));thead.append(tr);t.append(thead);const tbody=elm('tbody');rows.forEach((row,index)=>{const r=elm('tr');(f.columns||[]).forEach(c=>{const td=elm('td');let ctrl;const type=c.edit?.type||'ValidationTextBox';if(type==='Select'){ctrl=elm('select');(c.edit.options||[]).forEach(o=>{const opt=elm('option','',o.caption);opt.value=o.value;ctrl.append(opt);});ctrl.value=String(row[c.name]??c.add??'');}
+          else{ctrl=elm('input');ctrl.type=type==='NumberSpinner'||type==='SelectVariable'?'number':'text';ctrl.step=type==='NumberSpinner'?(Number(c.edit?.digits||0)>0?'any':'1'):'1';ctrl.value=String(row[c.name]??c.add??'');}
+          ctrl.setAttribute('aria-label',f.caption+' '+c.caption+' Zeile '+(index+1));ctrl.addEventListener('change',()=>{const copy=listRows(f).map(x=>({...x}));copy[index][c.name]=(ctrl.type==='number'?Number(ctrl.value):ctrl.value);changed(f,copy);});td.append(ctrl);if(type==='SelectVariable'){const find=elm('button','','⌕');find.type='button';find.title='Variable suchen';find.addEventListener('click',()=>openSearch(f.name,index,c.name));td.append(find);}r.append(td);});const td=elm('td');const del=elm('button','warn','Entfernen');del.type='button';del.addEventListener('click',()=>{const copy=listRows(f).filter((_,i)=>i!==index);changed(f,copy);renderSettings();});td.append(del);r.append(td);tbody.append(r);});t.append(tbody);wrap.append(t);box.append(wrap);const add=elm('button','','+ Zeile hinzufügen');add.type='button';add.addEventListener('click',()=>{const copy=listRows(f).map(x=>({...x}));const row={};(f.columns||[]).forEach(c=>row[c.name]=c.add??'');copy.push(row);changed(f,copy);renderSettings();});box.append(add);}
+      function renderSettings(){const panel=node('sem-config');panel.textContent='';(state.sections||[]).forEach((section,index)=>{const d=elm('details');d.open=index===0;const summary=elm('summary','',section.title+' · '+section.fields.length+' Felder');d.append(summary);const inner=elm('div','sem-form-inner');const grid=elm('div','sem-form-fields');section.fields.forEach(f=>grid.append(fieldView(f)));inner.append(grid);(section.notes||[]).slice(0,7).forEach(msg=>inner.append(elm('p','sem-note',msg)));d.append(inner);panel.append(d);});dirtyCount();}
+      const commands=kind==='manager'?[['discover','Quellen suchen','Passende Symcon-Datenquellen anzeigen.'],['adopt','Gefundene Quellen übernehmen','Nur leere Felder füllen – bestehende Zuordnungen bleiben.'],['recalculate','Prognose berechnen','Die nächste Stundenprognose aktualisieren.'],['diagnostics','Prognose-Diagnose','Status, Quellen und Datenqualität anzeigen.']]:[['checkSources','Archivquellen prüfen','Historie, Archivierung und Variablenzuordnung.'],['findCandidates','Fehlende Quellen suchen','Im Archiv nach historischen Messwerten suchen.'],['findAlternatives','Alternative Archiv-IDs finden','Alte oder neue Variablen für dieselbe Messgröße.'],['process','Archivabschnitt analysieren','Eine begrenzte Portion historischer Stunden auswerten.'],['profile','Historische Profile anzeigen','Verbrauchsmuster und Saisonstatistik.'],['quality','Plausibilitätsbericht','Verworfene Ausreißer und korrigierte Stunden.'],['linked','Wetter-Zusammenhänge analysieren','Hausverbrauch und Temperatur stundenweise verknüpfen.'],['linkedProfile','Wetteranalyse anzeigen','Stromverbrauch nach Temperaturstufen.'],['processAppliances','Geräte-Programme analysieren','Rohdaten für Waschmaschine und Trockner auswerten.'],['applianceProfile','Geräteanalyse anzeigen','Energie, Laufzeit und Anzahl erkannter Programme.'],['resetLinked','Wetteranalyse zurücksetzen','Nur verknüpfte Wetterstatistik löschen.'],['resetAppliances','Geräteprofile zurücksetzen','Nur erkannte Wasch-/Trockengänge löschen.'],['reset','Alle Archivprofile zurücksetzen','Historisches Lernprofil zurücksetzen; Archiv bleibt unverändert.']];
+      const dangerous=new Set(['adopt','reset','resetAppliances','resetLinked']);
+      function renderActions(){const panel=node('sem-actions');panel.textContent='';commands.forEach(([id,label,desc])=>{const wrap=elm('div','sem-action');const info=elm('div');info.append(elm('b','',label),elm('p','',desc));const b=elm('button',dangerous.has(id)?'warn':'',id==='process'||id==='recalculate'?'▶ Start':'Ausführen');b.type='button';b.addEventListener('click',()=>{if(dangerous.has(id)&&!confirm(label+'? Archivdaten und Geräte bleiben unverändert.'))return;send(id,{confirmed:dangerous.has(id)});});wrap.append(info,b);panel.append(wrap);});}
+      function openSearch(field,row=null,col=null){searchTarget={field,row,col};setTab('settings');const box=node('sem-search-layer');box.textContent='';const pane=elm('div','sem-modal');pane.append(elm('b','','Symcon-Objekt suchen · '+field));const bar=elm('div','sem-searchbar');const input=elm('input');input.type='search';input.placeholder='Name, Pfad oder Variablen-ID';const b=elm('button','primary','Suchen');b.type='button';const results=elm('div');const go=()=>{if(input.value.trim().length<2){notice('Mindestens 2 Zeichen eingeben.');return;}send('search',{field,query:input.value});};b.addEventListener('click',go);input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();go();}});const close=elm('button','','Schließen');close.type='button';close.addEventListener('click',()=>{searchTarget=null;box.textContent='';});bar.append(input,b,close);pane.append(bar,results);box.append(pane);input.focus();}
+      function showSearchResults(response){const pane=node('sem-search-layer').querySelector('.sem-modal');if(!pane)return;const results=pane.lastChild;results.textContent='';if(!response.matches?.length){results.append(elm('p','sem-small','Keine passenden Objekte gefunden.'));return;}response.matches.forEach(item=>{const r=elm('div','sem-search-result');r.append(elm('span','',item.path));const pick=elm('button','', '#'+item.id+' übernehmen');pick.type='button';pick.addEventListener('click',()=>{const f=state.sections.flatMap(s=>s.fields).find(x=>x.name===searchTarget.field);if(!f)return;if(searchTarget.row===null)changed(f,Number(item.id));else{const copy=listRows(f).map(x=>({...x}));copy[searchTarget.row][searchTarget.col]=Number(item.id);changed(f,copy);}searchTarget=null;node('sem-search-layer').textContent='';renderSettings();notice('Variable #'+item.id+' ausgewählt – bitte Änderungen speichern.');});r.append(pick);results.append(r);});if(response.limited)results.append(elm('p','sem-small','Nur die ersten 45 Treffer angezeigt. Suche einschränken.'));}
+      function render(){node('sem-title').textContent=kind==='manager'?'EnergyManager':'EnergyAnalyzer';node('sem-subtitle').textContent=(kind==='manager'?'Prognose & Energieflüsse':'Archiv, Wärmepumpe und Geräteprofile')+' · keine Gerätesteuerung';badge(kind==='manager'?overview().snapshot?.status:overview().history?.status);renderOverview();renderAnalysis();renderActions();if(tab==='settings')renderSettings();}
+      window.handleMessage=function(message){pending=false;node('sem-refresh').disabled=false;let r=message;if(typeof r==='string'){try{r=JSON.parse(r);}catch{notice(r);return;}}
+        if(!r||typeof r!=='object')return;if(r.type==='error'){notice(r.message||'Fehler',true);return;}
+        if(r.state){state=r.state;if(r.action==='save'||r.action==='adopt'||r.action==='refresh'){dirty={};}}render();
+        if(r.action==='search'){setTab('settings');showSearchResults(r.response||{});}else if(r.response!==undefined){const result=node('sem-response');result.textContent='';const pre=elm('pre','sem-output',JSON.stringify(r.response,null,2));result.append(pre);}
+        notice(r.response?.note||r.message||'Aktualisiert.');};
+      render();setTab(tab);
+    })();
+  </script>
+</div>

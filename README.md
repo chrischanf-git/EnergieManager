@@ -1,3 +1,16 @@
+# EnergyManager / EnergyAnalyzer 0.3.0 – HTML-Kacheln und erste Wetter-Verbrauchsverknüpfung
+
+**NEU:** Beide bestehenden Modulinstanzen erhalten eine eigene Symcon-9.1-HTML-SDK-Kachel mit vier Ansichten: Übersicht, Diagramme & Ergebnisse, Einstellungen (sämtliche bestehenden Felder), Werkzeuge (sämtliche bisherigen Aktionen). Keine separaten Webserver oder WebHooks nötig. In der Kachel werden Symcon-Einstellungen erst nach bestätigtem Speichern übernommen.
+
+- EnergyManager: Live-Messwerte, Prognosediagramm/-tabelle, Speicherdiagnose, Quellenübernahme, Prognoseaktionen; neue optionale PV-Istleistung `PvCurrentVariable`/`PvCurrentScale`.
+- EnergyAnalyzer: Archivfortschritt, Verbrauchsprofil, Plausibilitätskontrolle, Wasch-/Trocknungsprofile, Quellensuche, weitere historische Quellen samt Prioritäten, Konfigurationseditor.
+- Neu im Analyzer: `SEA_ProcessLinkedNext` / `SEA_GetLinkedProfile` / `SEA_ResetLinkedAnalysis` für begrenzte gemeinsame Stunden von Hausverbrauch und Außentemperatur. Korrelationsprofil nach 5-Grad-Stufen; noch **kein** kausales WP-Modell. Keine Änderung an SmartCharge-Prognoseformat oder Steuerung.
+- Alle bisher gespeicherten Konfigurationen bleiben beim Update erhalten. Keine automatische Geräte- oder Speichersteuerung. SmartCharge weiterhin im Simulationsbetrieb.
+
+**Installation/Bedienung/Sicherheit/Testgrenzen:** [`docs/dashboard-v0.3.0.md`](docs/dashboard-v0.3.0.md).
+
+---
+
 # EnergyManager / EnergyAnalyzer 0.2.4 – Netzbezug, Hausgesamtleistung und Wasch-/Trockneranalyse
 
 **Neu:** Im EnergyAnalyzer können neben der als **gesamter aktueller Hausverbrauch** definierten Hausleistung jetzt die historische **Netzbezugs-/Netzleistung** sowie separate elektrische **Wirkleistungen für Waschmaschine und Trockner** zugeordnet werden. Die neuen Quellen unterstützen alle bisherigen Funktionen für Quellenwechsel, Mehrfach-IDs und Plausibilitätskontrolle. **Geräte werden nicht zur Hausleistung addiert.**
