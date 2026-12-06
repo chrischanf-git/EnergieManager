@@ -1,3 +1,17 @@
+# EnergyManager / EnergyAnalyzer 0.3.3 – Archivfortschritt dauerhaft sichern
+
+**Behoben:** Die historische Analyse kann bei grossen Lernprofilen nicht mehr wegen eines abgeschnittenen Modul-Puffers heimlich bei 0 % anfangen. Die grossen Profil- und Zustandsdaten werden komprimiert; der Fortschritt wird zusaetzlich in einem **versteckten, dauerhaft gespeicherten Checkpoint** gehalten. Nach einem Symcon-Neustart werden die Diagramme aus dem Checkpoint wiederhergestellt – ohne alte Archive erneut einzulesen.
+
+**Update ohne pauschales Zuruecksetzen:** Die bestehende EnergyAnalyzer-Instanz beibehalten, das Repository aktualisieren und zuerst **Werkzeuge → Archiv-Fortschritt pruefen**. Gueltige Zustandsdaten aus 0.3.2 werden beim naechsten Analyseschritt uebernommen. Wurde ein alter Puffer bereits zerstoert, meldet das Modul einen *konkreten* Fehler anstatt einen stillen Neustart. Dann kann nach der Diagnose ein einmaliger bewusster Neustart noetig sein. Die Originaldaten im Symcon-Archiv bleiben erhalten.
+
+**Zusaetzliche Diagnose:** EnergyManager meldet getrennt, wenn historische Wallbox-Leistung fehlt (in der vorliegenden Diagnose `pairedWallboxHours=0`), auch wenn wegen veralteter Daten bereits ein Fallback aktiv ist. Zweifelhafte Warmwasser-Istwerte werden fuer Warmwasser-Nachladeindikatoren nicht verwendet; bitte Rohwert und Skalierungsfaktor kontrollieren.
+
+**Unveraendert:** Automatische Dashboard-Aktualisierung, vorhandene Konfiguration, BYD/EcoFlow-Messungen und die lesende Schnittstelle `SEM_GetForecast()` (JSON Schema 1). Keine Geraetesteuerung. SmartCharge weiterhin im Simulationsbetrieb pruefen.
+
+**Einzelheiten und Tests:** [`docs/archive-checkpoint-v0.3.3.md`](docs/archive-checkpoint-v0.3.3.md).
+
+---
+
 # EnergyManager / EnergyAnalyzer 0.3.2 – Lernende Hausverbrauchsprognose
 
 **Neu:** Der EnergyAnalyzer stellt mit `SEA_GetForecastModel($id)` ein kompaktes Prognosemodell aus den bestehenden, plausibilitätsgeprüften Archivstunden bereit. Der EnergyManager kann es nach **expliziter Freigabe** in die Stundenprognose einbeziehen – ohne mehrjährige Roharchive bei jeder Berechnung zu lesen. Für Hausmessmodus 2 wird die archivierte Wallbox-Istleistung je **identischem Stundenzeitpunkt** abgezogen, bevor die Lernwerte gebildet werden. Fehlende/alte Daten führen immer zum bisherigen Kurzzeit-Fallback.

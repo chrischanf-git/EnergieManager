@@ -3,8 +3,8 @@
   "author": "SY-Electric",
   "name": "Symcon EnergyManager",
   "url": "https://github.com/chrischanf-git",
-  "version": "0.3.2",
-  "build": 15,
+  "version": "0.3.3",
+  "build": 16,
   "date": 1796593548,
   "compatibility": {
     "version": "9.1"

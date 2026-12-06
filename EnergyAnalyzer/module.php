@@ -3,12 +3,13 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.3.2 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.3.3 – plausible and robust multi-source archive analysis.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
 require_once __DIR__ . '/libs/Plausibility.php';
 require_once __DIR__ . '/libs/ApplianceCycles.php';
+require_once __DIR__ . '/libs/ArchiveStateCodec.php';
 require_once __DIR__ . '/../libs/VisualDashboard.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
 
@@ -74,11 +75,18 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterVariableString('AnalysisSummary', 'Archiv-Analyse Ergebnis (JSON)', '', 20);
         $this->RegisterVariableString('ApplianceStatus', 'Gerätezyklen – Status', '', 30);
         $this->RegisterVariableString('ApplianceSummary', 'Gerätezyklen – Übersicht (JSON)', '', 40);
+        // Unlike SetBuffer(), this is persisted by Symcon across service restarts.
+        // Stores only a compressed statistical checkpoint, never raw archive rows.
+        $this->RegisterVariableString('ArchiveCheckpoint', 'Archiv-Analyse Zwischenstand (intern)', '', 95);
     }
 
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
+        // Keep the checkpoint in Symcon's persistent object store, hidden from tiles.
+        if (function_exists('IPS_SetHidden') && method_exists($this, 'GetIDForIdent')) {
+            IPS_SetHidden($this->GetIDForIdent('ArchiveCheckpoint'), true);
+        }
         if (method_exists($this, 'SetVisualizationType')) {
             $this->SetVisualizationType(defined('INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN')
                 ? INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN : 1);
@@ -92,7 +100,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.2: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.3: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
@@ -172,6 +180,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $elements[] = ['type' => 'Label', 'caption' => 'ACHTUNG: Änderungen an Variablen, Skalierungen, Grenzwerten oder Zeiträumen erfordern „Analyse zurücksetzen“. Historische Daten bleiben unverändert. Archivkandidaten werden nur vorgeschlagen, nicht automatisch übernommen.'];
         $actions = [
             ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEA_GetDashboardTransportDiagnostics($id);'],
+            ['type' => 'Button', 'caption' => 'Archiv-Zwischenspeicher prüfen (Fortschritt / Komprimierung)', 'onClick' => 'echo SEA_GetArchiveStorageDiagnostics($id);'],
             ['type' => 'Button', 'caption' => 'Archivquellen prüfen (alle zugeordneten IDs)', 'onClick' => 'echo SEA_CheckSources($id);'],
             ['type' => 'Button', 'caption' => 'Archiv-Kandidaten für fehlende Quellen suchen', 'onClick' => 'echo SEA_FindArchiveCandidates($id);'],
             ['type' => 'Button', 'caption' => 'Alternative Archiv-IDs für ALLE Messgrößen finden', 'onClick' => 'echo SEA_FindArchiveAlternatives($id);'],
@@ -211,10 +220,21 @@ class EnergyAnalyzer extends IPSModuleStrict
     /** Compact overview; never reads historical archive records during rendering. */
     public function DashboardOverview(): array
     {
-        $raw = json_decode($this->GetBuffer('Profile'), true);
-        $profile = is_array($raw) ? $raw : [];
-        $state = json_decode($this->GetBuffer('State'), true);
-        $state = is_array($state) ? $state : [];
+        $storageError = null;
+        $stateError = null;
+        try { $state = $this->loadAnalysisState() ?? []; }
+        catch (Throwable $e) { $state = []; $stateError = $e->getMessage(); }
+        try { $profile = $this->readArchiveBuffer('Profile') ?? []; }
+        catch (Throwable $e) { $profile = []; $storageError = $e->getMessage(); }
+        if ($profile === [] && $state !== []) {
+            // Restore charts from the durable checkpoint after a reboot, or when
+            // an older profile buffer has been truncated.
+            $profile = $this->profileFromState($state);
+        }
+        if ($stateError !== null) {
+            // Corrupt/truncated STATE is a visible error, never a silent reset.
+            $storageError = $stateError;
+        }
         $hourly = [];
         foreach (['HousePower','GridPower','PvPower','WasherPower','DryerPower'] as $role) {
             $totals = array_fill(0, 24, 0.0);
@@ -233,21 +253,24 @@ class EnergyAnalyzer extends IPSModuleStrict
             }
         }
         $history = [
-            'status' => $profile['status'] ?? ($state === [] ? 'not_started' : 'partial'),
+            'status' => $stateError !== null ? 'error'
+                : ($profile['status'] ?? ($state === [] ? 'not_started'
+                    : ((int)($state['nextTs'] ?? 0) >= (int)($state['endTs'] ?? PHP_INT_MAX) ? 'completed' : 'partial'))),
             'rangeStart'=>$profile['rangeStart'] ?? $state['startTs'] ?? null,
             'processedUntil'=>$profile['processedUntil'] ?? $state['nextTs'] ?? null,
             'targetEnd'=>$profile['targetEnd'] ?? $state['endTs'] ?? null,
             'chunks'=>$profile['chunks'] ?? $state['chunks'] ?? 0,
             'samples'=>$profile['samples'] ?? $state['samples'] ?? [],
             'quality'=>$profile['quality'] ?? $state['quality'] ?? [],
+            'storageError'=>$storageError,
             'hourly'=>$hourly
         ];
         $ap = json_decode($this->GetApplianceProfile(), true);
         $ap = is_array($ap) ? $ap : [];
         $linked = json_decode($this->GetLinkedProfile(), true);
         $linked = is_array($linked) ? $linked : [];
-        $model = json_decode($this->GetBuffer('ForecastModel'), true);
-        $model = is_array($model) ? $model : [];
+        try { $model = $this->readArchiveBuffer('ForecastModel') ?? []; }
+        catch (Throwable $e) { $model = ['status'=>'error','storageError'=>$e->getMessage()]; }
         $modelSummary = [
             'status'=>$model['status'] ?? 'not_started',
             'generatedAt'=>$model['generatedAt'] ?? null,
@@ -256,6 +279,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             'houseSamples'=>$model['houseSamples'] ?? 0,
             'withoutWallboxSamples'=>$model['scopes']['houseWithoutWallbox']['pairedHours'] ?? 0,
             'thermalIndicators'=>$model['thermalIndicators'] ?? [],
+            'storageError'=>$model['storageError'] ?? null,
         ];
         return ['forecastModel'=>$modelSummary, 'history'=>$history, 'appliances'=>$ap, 'linked'=>$linked,
             'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
@@ -299,6 +323,7 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'search' => SEMVisualDashboard::searchObjects('analyzer', $this->GetConfigurationForm(), $request),
                 'save' => SEMVisualDashboard::saveConfiguration($this->InstanceID, 'analyzer',
                     $this->GetConfigurationForm(), $request),
+                'storageDiagnostics' => json_decode($this->GetArchiveStorageDiagnostics(), true, 512, JSON_THROW_ON_ERROR),
                 'checkSources' => json_decode($this->CheckSources(), true, 512, JSON_THROW_ON_ERROR),
                 'findCandidates' => json_decode($this->FindArchiveCandidates(), true, 512, JSON_THROW_ON_ERROR),
                 'findAlternatives' => json_decode($this->FindArchiveAlternatives(), true, 512, JSON_THROW_ON_ERROR),
@@ -931,9 +956,11 @@ class EnergyAnalyzer extends IPSModuleStrict
 
     public function ResetAnalysis(): string
     {
+        // An intentional reset clears BOTH the volatile cache and the durable checkpoint.
         $this->SetBuffer('State', '');
         $this->SetBuffer('Profile', '');
         $this->SetBuffer('ForecastModel', '');
+        $this->SetValue('ArchiveCheckpoint', '');
         $this->SetValue('AnalysisStatus', 'zurückgesetzt');
         $this->SetValue('AnalysisSummary', '{}');
         return $this->json(['status'=>'reset', 'note'=>'Beim nächsten Analyseschritt beginnt ein neuer Durchlauf.']);
@@ -941,16 +968,30 @@ class EnergyAnalyzer extends IPSModuleStrict
 
     public function GetProfile(): string
     {
-        $value = $this->GetBuffer('Profile');
-        return $value !== '' ? $value : $this->json(['status'=>'not_started']);
+        try {
+            $data = $this->readArchiveBuffer('Profile');
+            if ($data !== null) { return $this->json($data); }
+            $state = $this->loadAnalysisState();
+            if (is_array($state)) { return $this->json($this->profileFromState($state)); }
+        } catch (Throwable $e) {
+            return $this->json(['status'=>'error', 'reason'=>'analysis_state_unreadable',
+                'message'=>$e->getMessage()]);
+        }
+        return $this->json(['status'=>'not_started']);
     }
 
     /** Read-only, compact training data (no live archive query, no device control). */
     public function GetForecastModel(): string
     {
-        $cached = $this->GetBuffer('ForecastModel');
-        if ($cached !== '') { return $cached; }
-        $state = json_decode($this->GetBuffer('State'), true);
+        try {
+            $cached = $this->readArchiveBuffer('ForecastModel');
+            if (is_array($cached)) { return $this->json($cached); }
+            $state = $this->loadAnalysisState();
+        } catch (Throwable $e) {
+            return $this->json(['schemaVersion'=>SEMConsumptionModel::SCHEMA_VERSION,
+                'status'=>'error', 'reason'=>'analysis_state_unreadable',
+                'message'=>$e->getMessage(), 'scopes'=>[]]);
+        }
         if (!is_array($state)) {
             return $this->json(['schemaVersion'=>SEMConsumptionModel::SCHEMA_VERSION,
                 'status'=>'not_started', 'scopes'=>[]]);
@@ -961,7 +1002,9 @@ class EnergyAnalyzer extends IPSModuleStrict
     /** Small report suitable for the instance form, without thousands of profile bins. */
     public function GetQualityReport(): string
     {
-        $state = json_decode($this->GetBuffer('State'), true);
+        try { $state = $this->loadAnalysisState(); }
+        catch (Throwable $e) { return $this->json(['status'=>'error',
+            'reason'=>'analysis_state_unreadable','message'=>$e->getMessage()]); }
         if (!is_array($state)) { return $this->json(['status' => 'not_started']); }
         try { $custom = $this->plausibilityRules(); }
         catch (Throwable $e) { $custom = []; }
@@ -1261,8 +1304,14 @@ class EnergyAnalyzer extends IPSModuleStrict
             'qualityRules' => $customRules
         ]));
         $now = time();
-        $state = json_decode($this->GetBuffer('State'), true);
-        if (!is_array($state)) {
+        try { $state = $this->loadAnalysisState(); }
+        catch (Throwable $e) {
+            return $this->failure('analysis_state_unreadable', [
+                'message'=>$e->getMessage(),
+                'hint'=>'Analyse wurde nicht automatisch auf 0 gesetzt. Speicherdiagnose pruefen; bei unrettbar altem Puffer einmal bewusst zuruecksetzen.'
+            ]);
+        }
+        if ($state === null) {
             $years = max(1, min(10, $this->ReadPropertyInteger('HistoryYears')));
             $start = strtotime('-' . $years . ' years', $now);
             if ($start === false) { return $this->failure('invalid_analysis_start'); }
@@ -1481,8 +1530,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $state['quality'] = $quality;
         $state['nextTs'] = $end;
         $state['chunks']++;
-        $this->SetBuffer('State', $this->json($state));
-        $this->SetBuffer('ForecastModel', $this->json(SEMConsumptionModel::compile($state, time())));
+        $forecastModel = SEMConsumptionModel::compile($state, time());
 
         $profiles = [];
         foreach ($newBins as $role => $bins) {
@@ -1509,7 +1557,27 @@ class EnergyAnalyzer extends IPSModuleStrict
             'bins' => $profiles,
             'note' => 'Pro Messgroesse und Stunde eine Variable; unplausible Aggregate werden vor Profilbildung geprueft oder verworfen. Die Rohdaten bleiben unveraendert. Noch kein kausales Wetter-/Waermepumpenmodell.'
         ];
-        $this->SetBuffer('Profile', $this->json($report));
+        // Build and validate all three compact payloads BEFORE changing a cache or
+        // persistent checkpoint. A size/codec error cannot silently reset progress.
+        try {
+            $modelWire = SEMArchiveStateCodec::encode($forecastModel);
+            $profileWire = SEMArchiveStateCodec::encode($report);
+            $stateWire = SEMArchiveStateCodec::encode($state);
+            $this->SetBuffer('ForecastModel', $modelWire);
+            $this->SetBuffer('Profile', $profileWire);
+            // Checkpoint first: if Symcon restarts, the latest full chunk survives.
+            $this->SetValue('ArchiveCheckpoint', $stateWire);
+            $this->SetBuffer('State', $stateWire);
+            // Symcon can truncate oversize buffers. Never trust a write without
+            // testing it; the durable copy is then available for recovery.
+            if ($this->GetBuffer('State') !== $stateWire
+                || $this->GetBuffer('Profile') !== $profileWire
+                || $this->GetBuffer('ForecastModel') !== $modelWire) {
+                throw new RuntimeException('Symcon hat einen komprimierten Puffer nicht vollstaendig gespeichert.');
+            }
+        } catch (Throwable $e) {
+            return $this->failure('archive_checkpoint_write_failed', ['message'=>$e->getMessage()]);
+        }
         $summary = [
             'status' => $report['status'], 'processedUntil' => $end,
             'targetEnd' => $state['endTs'], 'samples' => $state['samples'],
@@ -1522,6 +1590,129 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->SetValue('AnalysisSummary', $this->json($summary));
         $this->SetValue('AnalysisStatus', $report['status']);
         return $this->json($summary);
+    }
+
+    /** Rebuild UI profile on service restart, without touching archive records. */
+    private function profileFromState(array $state): array
+    {
+        $bins = [];
+        foreach (($state['bins'] ?? []) as $role => $entries) {
+            if (!is_array($entries)) { continue; }
+            foreach ($entries as $key => $stat) {
+                $n = (int)($stat['n'] ?? 0);
+                if ($n < 1) { continue; }
+                $mean = (float)($stat['sum'] ?? 0.0) / $n;
+                $spread = max(0.0, (float)($stat['sumSquares'] ?? 0.0) / $n - $mean * $mean);
+                $bins[$role][$key] = ['samples'=>$n, 'mean'=>round($mean, 3),
+                    'stddev'=>round(sqrt($spread), 3)];
+            }
+        }
+        return [
+            'schemaVersion'=>1,
+            'status'=>(int)($state['nextTs'] ?? 0) >= (int)($state['endTs'] ?? PHP_INT_MAX)
+                ? 'completed' : 'partial',
+            'rangeStart'=>$state['startTs'] ?? null,
+            'processedUntil'=>$state['nextTs'] ?? null,
+            'targetEnd'=>$state['endTs'] ?? null,
+            'chunks'=>$state['chunks'] ?? 0,
+            'samples'=>$state['samples'] ?? [], 'skipped'=>$state['skipped'] ?? [],
+            'quality'=>$state['quality'] ?? [],
+            'bins'=>$bins,
+            'note'=>'Aus dem persistenten Analyse-Zwischenstand rekonstruiert (kein Archivzugriff).'
+        ];
+    }
+
+    /** Decode compressed buffers and older v0.3.2 JSON snapshots. */
+    private function readArchiveBuffer(string $name): ?array
+    {
+        return SEMArchiveStateCodec::decode($this->GetBuffer($name));
+    }
+
+    /**
+     * Persistent checkpoint wins after a Symcon restart. Existing installations
+     * with only a legacy volatile 'State' are migrated on their next chunk.
+     * Critically, a malformed non-empty buffer is NEVER treated as no state.
+     */
+    private function loadAnalysisState(): ?array
+    {
+        $checkpoint = '';
+        if (method_exists($this, 'GetValue')) {
+            try {
+                $checkpoint = (string)$this->GetValue('ArchiveCheckpoint');
+            } catch (Throwable $ignored) {
+                $checkpoint = '';
+            }
+        }
+        $lastProblem = null;
+        if ($checkpoint !== '') {
+            try {
+                $state = SEMArchiveStateCodec::decode($checkpoint);
+                if (is_array($state) && isset($state['startTs'], $state['nextTs'], $state['endTs'])) {
+                    return $state;
+                }
+                $lastProblem = 'Persistenter Zwischenstand ohne Zeitinformationen.';
+            } catch (Throwable $e) { $lastProblem = $e->getMessage(); }
+        }
+        $buffer = $this->GetBuffer('State');
+        if ($buffer !== '') {
+            try {
+                $state = SEMArchiveStateCodec::decode($buffer);
+                if (is_array($state) && isset($state['startTs'], $state['nextTs'], $state['endTs'])) {
+                    return $state;
+                }
+                $lastProblem = 'Alter Zwischenstand ohne Zeitinformationen.';
+            } catch (Throwable $e) { $lastProblem = $e->getMessage(); }
+        }
+        if ($lastProblem !== null) {
+            throw new RuntimeException('Vorhandener Analysezustand nicht lesbar: ' . $lastProblem);
+        }
+        // Pre-0.3.3 Symcon buffers were volatile. If a persisted summary says an
+        // analysis had started but the underlying buffer vanished during a
+        // restart, DO NOT silently launch a new 0% analysis.
+        if (method_exists($this, 'GetValue')) {
+            try {
+                $summary = json_decode((string)$this->GetValue('AnalysisSummary'), true);
+                if (is_array($summary) && (int)($summary['chunks'] ?? 0) > 0) {
+                    throw new RuntimeException('Alter Analysefortschritt ist in der Ergebnisvariable vermerkt, aber der nicht persistente Modul-Puffer fehlt. Fortsetzung nicht sicher moeglich; Archiv bleibt unveraendert. Bitte bewusst zuruecksetzen.');
+                }
+            } catch (RuntimeException $e) { throw $e; }
+            catch (Throwable $ignored) { /* Fresh instance or no legacy summary. */ }
+        }
+        return null;
+    }
+
+    /** Storage health without reading the raw archive or revealing the checkpoint. */
+    public function GetArchiveStorageDiagnostics(): string
+    {
+        $checkpoint = '';
+        if (method_exists($this, 'GetValue')) {
+            try { $checkpoint = (string)$this->GetValue('ArchiveCheckpoint'); }
+            catch (Throwable $ignored) { $checkpoint = ''; }
+        }
+        $sizes = [];
+        foreach (['State', 'Profile', 'ForecastModel'] as $name) {
+            $data = $this->GetBuffer($name);
+            $sizes[$name] = ['bytes'=>strlen($data),
+                'compressed'=>SEMArchiveStateCodec::isCompressed($data)];
+        }
+        $stateStatus = 'not_started';
+        $progress = null;
+        try {
+            $state = $this->loadAnalysisState();
+            if (is_array($state)) {
+                $stateStatus = 'ok';
+                $start = (int)$state['startTs'];
+                $end = (int)$state['endTs'];
+                $progress = ['startTs'=>$start,'processedUntil'=>(int)$state['nextTs'],
+                    'targetEnd'=>$end,'chunks'=>(int)($state['chunks'] ?? 0),
+                    'percent'=>$end>$start ? round(100.0 * max(0.0,
+                        min(1.0, ((int)$state['nextTs']-$start)/($end-$start))), 2) : null];
+            }
+        } catch (Throwable $e) { $stateStatus='error: ' . $e->getMessage(); }
+        return $this->json(['status'=>$stateStatus, 'checkpointBytes'=>strlen($checkpoint),
+            'checkpointPersisted'=>$checkpoint !== '', 'buffers'=>$sizes,
+            'progress'=>$progress,
+            'note'=>'v0.3.3: komprimierter und persistent gesicherter Analysezustand. Ein kaputter Alt-Puffer fuehrt nicht mehr zum stillen Neustart.']);
     }
 
     private function archive(): int

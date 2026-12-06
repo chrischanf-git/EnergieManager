@@ -489,6 +489,13 @@ class EnergyManager extends IPSModuleStrict
         $info['modelAgeDays']=$processedUntil>0?round(($now-$processedUntil)/86400,1):null;
         $info['trainedHouseHours']=(int)($model['houseSamples'] ?? 0);
         $info['pairedWallboxHours']=(int)($model['scopes']['houseWithoutWallbox']['pairedHours'] ?? 0);
+        // Report ALL known blockers, even if the primary rejection is stale history.
+        $info['wallboxHistoryMissing'] = $scope === 'houseWithoutWallbox'
+            && $info['pairedWallboxHours'] === 0;
+        $info['wallboxCurrentVariableId'] = $this->ReadPropertyInteger('WallboxPowerVariable');
+        $wallboxSourceIds = $model['sourceIds']['WallboxPower'] ?? [];
+        $info['wallboxArchiveSourceIds'] = is_array($wallboxSourceIds)
+            ? array_values(array_map('intval', $wallboxSourceIds)) : [];
         if ($scope === null) { $info['rejectionReason']='house_measurement_mode_not_confirmed'; }
         elseif ($processedUntil <= 0 || $processedUntil > $now+3600 || $start <= 0
             || $processedUntil - $start < 90*86400) {
@@ -640,7 +647,16 @@ class EnergyManager extends IPSModuleStrict
         $hotWaterHistory = $this->temperatureHourlyHistory($this->ReadPropertyInteger('HotWaterTemperatureVariable'), $now, $this->ReadPropertyFloat('HotWaterTemperatureScale'));
         $flowHistory = $this->temperatureHourlyHistory($this->ReadPropertyInteger('FlowTemperatureVariable'), $now, $this->ReadPropertyFloat('FlowTemperatureScale'));
         $outsideNow = $this->numberValue($this->ReadPropertyInteger('OutsideTemperatureVariable'));
-        $hotWaterNow = $this->numberValue($this->ReadPropertyInteger('HotWaterTemperatureVariable'), $this->ReadPropertyFloat('HotWaterTemperatureScale'));
+        $hotWaterMeasured = $this->numberValue($this->ReadPropertyInteger('HotWaterTemperatureVariable'), $this->ReadPropertyFloat('HotWaterTemperatureScale'));
+        // Suspect a wrong KNX/visualization scaling or a wrong variable selection.
+        // Do not infer imminent DHW heating from an implausible sensor reading.
+        $hotWaterPlausible = $hotWaterMeasured === null
+            || ($hotWaterMeasured >= 20.0 && $hotWaterMeasured <= 90.0);
+        $hotWaterNow = $hotWaterPlausible ? $hotWaterMeasured : null;
+        if (!$hotWaterPlausible) {
+            $issues[] = 'hot_water_temperature_implausible_check_variable_or_scale';
+            $hotWaterHistory = [];
+        }
         $hotWaterTarget = $this->numberValue($this->ReadPropertyInteger('HotWaterTargetVariable'), $this->ReadPropertyFloat('HotWaterTargetScale')) ?? $this->ReadPropertyFloat('HotWaterTargetC');
         $heatPumpRunning = $this->booleanValue($this->ReadPropertyInteger('HeatPumpRunVariable'));
         $batterySoc = $this->numberValue($this->ReadPropertyInteger('BatterySocVariable'));
@@ -868,7 +884,9 @@ class EnergyManager extends IPSModuleStrict
             'pvJsonTopLevelKeys' => is_array($pv) ? array_slice(array_keys($pv), 0, 30) : [],
             'pvJsonFirstSlotKeys' => is_array($pv) && isset($this->findSlotList($pv)[0]) && is_array($this->findSlotList($pv)[0]) ? array_slice(array_keys($this->findSlotList($pv)[0]), 0, 30) : [],
             'parsedWeatherSlots' => count($weatherSlots), 'measuredOutsideC' => $outsideNow,
-            'hotWaterC' => $hotWaterNow, 'hotWaterTargetC' => $hotWaterTarget,
+            'hotWaterC' => $hotWaterNow, 'hotWaterMeasuredC' => $hotWaterMeasured,
+            'hotWaterTemperaturePlausible' => $hotWaterPlausible,
+            'hotWaterTargetC' => $hotWaterTarget,
             'heatPumpRunning' => $heatPumpRunning, 'heatPumpAssumedW' => $this->ReadPropertyInteger('HeatingPowerW'),
             'note' => 'Archivstunden werden optional nach Wetter-/WW-/Vorlauftemperatur gewichtet; WP mit ca. 2000 W nur diagnostisch. Kein doppelter Wärmepumpenaufschlag.',
             'pvCoverageStart' => $pvSlots !== [] ? $pvSlots[0]['start'] : null,
