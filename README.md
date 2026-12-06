@@ -1,3 +1,15 @@
+# EnergyManager / EnergyAnalyzer 0.3.1 – HTML-SDK-Reparatur und Live-Aktualisierung
+
+**Behoben und erweitert:** Dashboard-Aktionen laufen über einen robusteren, eindeutig zugeordneten HTML-SDK-Kommunikationskanal. Backend-Fehler werden mit Aktion, Fehlertext, Exception-Typ und Modulzeile angezeigt; bei fehlender Rückmeldung gibt es eine verständliche Timeout-Meldung. Beide Instanzen haben **Werkzeuge → Verbindung testen**. In der Instanzkonfiguration gibt es die Rückfall-Diagnose **„HTML-SDK-Dashboard: letzten Fehler anzeigen“**.
+
+Die Anzeige aktualisiert sich bei sichtbarer Kachel **alle 15 Sekunden im EnergyManager** und **alle 60 Sekunden im EnergyAnalyzer**, mit nur lesenden Abfragen bereits vorbereiteter Ergebnisse. Analysen und Prognoseberechnungen werden dadurch **nicht** häufiger ausgeführt. Änderungen aus der Instanzkonfiguration werden zusätzlich automatisch an offene Kacheln gesendet. Ungespeicherte Einstellungen bleiben beim Polling unangetastet.
+
+**Update:** Repository-Inhalt ersetzen, Modulbibliothek aktualisieren, vorhandene Kachel neu öffnen. **Kein Zurücksetzen** von Archiven oder Analyseprofilen erforderlich. Version 0.3.1 ändert weder Prognose-Schema v1 noch Geräte-/Wallboxsteuerung. Offline-Tests bestanden; echte Symcon-9.1-Integration muss vor Ort geprüft werden.
+
+**Details und Fehlersuche:** [`docs/dashboard-v0.3.1.md`](docs/dashboard-v0.3.1.md).
+
+---
+
 # EnergyManager / EnergyAnalyzer 0.3.0 – HTML-Kacheln und erste Wetter-Verbrauchsverknüpfung
 
 **NEU:** Beide bestehenden Modulinstanzen erhalten eine eigene Symcon-9.1-HTML-SDK-Kachel mit vier Ansichten: Übersicht, Diagramme & Ergebnisse, Einstellungen (sämtliche bestehenden Felder), Werkzeuge (sämtliche bisherigen Aktionen). Keine separaten Webserver oder WebHooks nötig. In der Kachel werden Symcon-Einstellungen erst nach bestätigtem Speichern übernommen.

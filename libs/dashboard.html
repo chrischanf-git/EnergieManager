@@ -47,6 +47,11 @@
     .sem-progress{height:9px;background:var(--surface2);border-radius:12px;overflow:hidden;margin:12px 0 5px}.sem-progress > span{height:100%;display:block;background:var(--green);border-radius:12px;max-width:100%}
     .sem-output{background:#0b1410;border:1px solid var(--line);border-radius:8px;margin:12px 0 0;padding:12px;overflow:auto;max-height:280px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
     .sem-alert{border-left:3px solid var(--yellow);padding:10px 12px;background:#382e1a;border-radius:5px;color:#ffe9b6;font-size:12px;margin:12px 0}
+    .sem-error{border-left:3px solid var(--red);background:#41221f;color:#ffe1dc}
+    .sem-error-details{border:1px solid #944f46;background:#38201f;border-radius:8px;padding:12px;margin-bottom:12px;overflow-wrap:anywhere}
+    .sem-error-details h3{margin:0 0 7px;font-size:14px;color:#ffe1dc}
+    .sem-error-details details{padding:7px 0}.sem-error-details pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;font:12px/1.5 ui-monospace,Consolas,monospace}
+    #sem-live-status{font-size:11px}
     .sem-modal{position:relative;background:var(--surface2);border:1px solid var(--green);padding:16px;border-radius:12px;margin:12px 0}.sem-searchbar{display:flex;gap:8px;flex-wrap:wrap}.sem-searchbar input{flex:1;min-width:120px}.sem-search-result{display:flex;gap:9px;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.sem-search-result span{min-width:0;font-size:12px}
     .sem-mini{display:inline-block;padding:2px 6px;border-radius:5px;color:var(--muted);font-size:11px;background:var(--surface2)}
     @media(max-width:520px){.sem-top{padding:14px}.sem-title{font-size:19px}.sem-body{padding:10px}.sem-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.sem-card{padding:11px}.sem-kpi-value{font-size:21px}.sem-form-fields{grid-template-columns:1fr}.sem-tabs button{padding:10px}}
@@ -54,7 +59,7 @@
   </style>
   <header class="sem-top">
     <div><div class="sem-mark">SY-Electric · Energieanalyse</div><div class="sem-title" id="sem-title">Energieübersicht</div><div class="sem-sub" id="sem-subtitle">Lese-Modus · keine Geräte werden geschaltet</div></div>
-    <div class="sem-row"><span class="sem-badge" id="sem-status"><span class="sem-dot partial"></span>Keine Daten</span><button type="button" id="sem-refresh" title="Daten neu anzeigen">↻ Aktualisieren</button></div>
+    <div class="sem-row"><span class="sem-badge" id="sem-status"><span class="sem-dot partial"></span>Keine Daten</span><span class="sem-small" id="sem-live-status">Automatische Aktualisierung wird vorbereitet</span><button type="button" id="sem-refresh" title="Daten und Konfiguration vom Symcon-Server neu laden">↻ Aktualisieren</button></div>
   </header>
   <nav class="sem-tabs" id="sem-tabs" aria-label="Ansichten">
     <button type="button" class="active" data-tab="overview">Übersicht</button>
@@ -64,6 +69,7 @@
   </nav>
   <div class="sem-body">
     <div id="sem-notice" role="status" aria-live="polite"></div>
+    <div id="sem-error-detail" hidden aria-live="assertive"></div>
     <section id="sem-view-overview" class="sem-panel"></section>
     <section id="sem-view-analysis" class="sem-panel" hidden></section>
     <section id="sem-view-settings" class="sem-panel" hidden><div id="sem-search-layer"></div><div class="sem-form" id="sem-config"></div><div class="sem-config-actions"><button type="button" class="primary" id="sem-save">Änderungen übernehmen</button><button type="button" id="sem-discard">Verwerfen</button><span class="sem-unsaved" id="sem-dirty"></span></div></section>
@@ -75,17 +81,48 @@
       const boot=/*__SEM_BOOTSTRAP__*/null;
       const root=document.getElementById('sem-root');
       if(root.dataset.initialized==='yes')return;root.dataset.initialized='yes';
-      let state=boot.state,dirty={},tab='overview',searchTarget=null,pending=false;
+      let state=boot.state,dirty={},tab='overview',searchTarget=null,pending=null;
+      let requestSequence=0,lastUpdateMs=Date.now(),autoTimer=null;
+      const clientId='sem'+Math.random().toString(36).slice(2,9);
+      const autoSeconds=boot.kind==='manager'?15:60;
       const kind=boot.kind, fmt=(v,d=0)=>Number.isFinite(Number(v))&&v!==null&&v!==''?new Intl.NumberFormat('de-DE',{maximumFractionDigits:d}).format(Number(v)):'–';
       const date=t=>Number.isFinite(Number(t))&&Number(t)>0?new Date(Number(t)*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'–';
       const elm=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=String(txt);return e;};
       const node=id=>root.querySelector('#'+id);const overview=()=>state.overview||{};
       const notice=(msg,bad=false)=>{const n=node('sem-notice');n.textContent=msg;n.className=msg?('sem-alert'+(bad?' sem-error':'')):'';};
-      function send(action,more={}){if(pending)return;pending=true;node('sem-refresh').disabled=true;notice('Anfrage wird ausgeführt …');const msg=JSON.stringify(Object.assign({action},more));try{requestAction('SEM_Dashboard',msg);}catch(e){pending=false;node('sem-refresh').disabled=false;notice('Aktion konnte nicht gesendet werden: '+e.message,true);}}
+      function clearError(){const el=node('sem-error-detail');el.hidden=true;el.textContent='';}
+      function showError(message,details={}){
+        const el=node('sem-error-detail');el.hidden=false;el.textContent='';
+        const box=elm('div','sem-error-details');box.append(elm('h3','','Aktion fehlgeschlagen'),elm('p','',String(message||'Fehler ohne Text')));
+        if(details&&Object.keys(details).length){const d=elm('details');d.open=true;d.append(elm('summary','','Technische Details'),elm('pre','',JSON.stringify(details,null,2)));box.append(d);}
+        el.append(box);notice(String(message||'Unbekannter Fehler'),true);
+      }
+      function setLiveStatus(text){node('sem-live-status').textContent=text;}
+      function clearPending(){if(pending&&pending.timer)clearTimeout(pending.timer);pending=null;node('sem-refresh').disabled=false;}
+      function send(action,more={},quiet=false){
+        if(pending)return false;
+        if(typeof requestAction!=='function'){
+          showError('Der HTML-SDK-Kanal requestAction ist hier nicht verfügbar.',
+            {action,hinweis:'Bitte die Kachel in der IP-Symcon-9.1-Visualisierung öffnen, nicht als einzelne HTML-Datei.'});return false;
+        }
+        const requestId=clientId+'-'+(++requestSequence),waitMs=action==='refresh'?18000:120000;
+        pending={id:requestId,action,quiet};node('sem-refresh').disabled=true;
+        if(!quiet)notice('Aktion „'+action+'“ wird ausgeführt …');
+        const msg=JSON.stringify(Object.assign({action,requestId},more));
+        pending.timer=setTimeout(()=>{
+          if(!pending||pending.id!==requestId)return;
+          clearPending();showError('Keine Antwort von der Symcon-Instanz erhalten.',{
+            action,requestId,timeoutSekunden:Math.ceil(waitMs/1000),
+            hinweis:'Im Symcon-Debugfenster der Instanz nach „Dashboard-Fehler“ oder „Dashboard-Transport“ suchen. Eventuell war die Analyse noch beschäftigt.'
+          });setLiveStatus('Aktualisierung fehlgeschlagen');
+        },waitMs);
+        try{requestAction('SEM_Dashboard',msg);return true;}
+        catch(e){clearPending();showError('Aktion konnte nicht gesendet werden: '+(e?.message||String(e)),{action,requestId,typ:'Browser-/SDK-Fehler'});return false;}
+      }
       function objectLabel(value){if(value===null||value===undefined)return '–';return typeof value==='string'?value:JSON.stringify(value);}
       function setTab(name){tab=name;root.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['overview','analysis','settings','actions'].forEach(v=>node('sem-view-'+v).hidden=v!==name);if(name==='settings')renderSettings();}
       root.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));
-      node('sem-refresh').addEventListener('click',()=>{if(Object.keys(dirty).length && !confirm('Ungespeicherte Eingaben verwerfen und neu laden?'))return;dirty={};send('refresh');});
+      node('sem-refresh').addEventListener('click',()=>{if(Object.keys(dirty).length && !confirm('Ungespeicherte Eingaben verwerfen und neu laden?'))return;send('refresh',{full:true});});
       node('sem-save').addEventListener('click',()=>{if(!Object.keys(dirty).length){notice('Keine Änderungen vorhanden.');return;}if(!confirm(Object.keys(dirty).length+' Konfigurationseinträge in Symcon speichern?'))return;send('save',{revision:state.revision,changes:dirty});});
       node('sem-discard').addEventListener('click',()=>{if(Object.keys(dirty).length&&!confirm('Alle ungespeicherten Eingaben verwerfen?'))return;dirty={};renderSettings();notice('Eingaben verworfen.');});
       function badge(st){const b=node('sem-status');b.textContent='';const dot=elm('span','sem-dot'+(st==='ok'||st==='completed'?'':(st==='partial'?' partial':' error')));b.append(dot,document.createTextNode(st==='ok'?'Bereit':st==='completed'?'Fertig':st==='partial'?'Teilweise gültig':st==='not_started'?'Noch nicht gestartet':st==='unavailable'?'Nicht verfügbar':(st||'Keine Daten')));}
@@ -189,18 +226,82 @@
           else{ctrl=elm('input');ctrl.type=type==='NumberSpinner'||type==='SelectVariable'?'number':'text';ctrl.step=type==='NumberSpinner'?(Number(c.edit?.digits||0)>0?'any':'1'):'1';ctrl.value=String(row[c.name]??c.add??'');}
           ctrl.setAttribute('aria-label',f.caption+' '+c.caption+' Zeile '+(index+1));ctrl.addEventListener('change',()=>{const copy=listRows(f).map(x=>({...x}));copy[index][c.name]=(ctrl.type==='number'?Number(ctrl.value):ctrl.value);changed(f,copy);});td.append(ctrl);if(type==='SelectVariable'){const find=elm('button','','⌕');find.type='button';find.title='Variable suchen';find.addEventListener('click',()=>openSearch(f.name,index,c.name));td.append(find);}r.append(td);});const td=elm('td');const del=elm('button','warn','Entfernen');del.type='button';del.addEventListener('click',()=>{const copy=listRows(f).filter((_,i)=>i!==index);changed(f,copy);renderSettings();});td.append(del);r.append(td);tbody.append(r);});t.append(tbody);wrap.append(t);box.append(wrap);const add=elm('button','','+ Zeile hinzufügen');add.type='button';add.addEventListener('click',()=>{const copy=listRows(f).map(x=>({...x}));const row={};(f.columns||[]).forEach(c=>row[c.name]=c.add??'');copy.push(row);changed(f,copy);renderSettings();});box.append(add);}
       function renderSettings(){const panel=node('sem-config');panel.textContent='';(state.sections||[]).forEach((section,index)=>{const d=elm('details');d.open=index===0;const summary=elm('summary','',section.title+' · '+section.fields.length+' Felder');d.append(summary);const inner=elm('div','sem-form-inner');const grid=elm('div','sem-form-fields');section.fields.forEach(f=>grid.append(fieldView(f)));inner.append(grid);(section.notes||[]).slice(0,7).forEach(msg=>inner.append(elm('p','sem-note',msg)));d.append(inner);panel.append(d);});dirtyCount();}
-      const commands=kind==='manager'?[['discover','Quellen suchen','Passende Symcon-Datenquellen anzeigen.'],['adopt','Gefundene Quellen übernehmen','Nur leere Felder füllen – bestehende Zuordnungen bleiben.'],['recalculate','Prognose berechnen','Die nächste Stundenprognose aktualisieren.'],['diagnostics','Prognose-Diagnose','Status, Quellen und Datenqualität anzeigen.']]:[['checkSources','Archivquellen prüfen','Historie, Archivierung und Variablenzuordnung.'],['findCandidates','Fehlende Quellen suchen','Im Archiv nach historischen Messwerten suchen.'],['findAlternatives','Alternative Archiv-IDs finden','Alte oder neue Variablen für dieselbe Messgröße.'],['process','Archivabschnitt analysieren','Eine begrenzte Portion historischer Stunden auswerten.'],['profile','Historische Profile anzeigen','Verbrauchsmuster und Saisonstatistik.'],['quality','Plausibilitätsbericht','Verworfene Ausreißer und korrigierte Stunden.'],['linked','Wetter-Zusammenhänge analysieren','Hausverbrauch und Temperatur stundenweise verknüpfen.'],['linkedProfile','Wetteranalyse anzeigen','Stromverbrauch nach Temperaturstufen.'],['processAppliances','Geräte-Programme analysieren','Rohdaten für Waschmaschine und Trockner auswerten.'],['applianceProfile','Geräteanalyse anzeigen','Energie, Laufzeit und Anzahl erkannter Programme.'],['resetLinked','Wetteranalyse zurücksetzen','Nur verknüpfte Wetterstatistik löschen.'],['resetAppliances','Geräteprofile zurücksetzen','Nur erkannte Wasch-/Trockengänge löschen.'],['reset','Alle Archivprofile zurücksetzen','Historisches Lernprofil zurücksetzen; Archiv bleibt unverändert.']];
+      const commands=kind==='manager'?[['ping','Verbindung testen','Prüft den bidirektionalen Symcon-HTML-SDK-Kanal.'],['discover','Quellen suchen','Passende Symcon-Datenquellen anzeigen.'],['adopt','Gefundene Quellen übernehmen','Nur leere Felder füllen – bestehende Zuordnungen bleiben.'],['recalculate','Prognose berechnen','Die nächste Stundenprognose aktualisieren.'],['diagnostics','Prognose-Diagnose','Status, Quellen und Datenqualität anzeigen.']]:[['checkSources','Archivquellen prüfen','Historie, Archivierung und Variablenzuordnung.'],['findCandidates','Fehlende Quellen suchen','Im Archiv nach historischen Messwerten suchen.'],['findAlternatives','Alternative Archiv-IDs finden','Alte oder neue Variablen für dieselbe Messgröße.'],['process','Archivabschnitt analysieren','Eine begrenzte Portion historischer Stunden auswerten.'],['profile','Historische Profile anzeigen','Verbrauchsmuster und Saisonstatistik.'],['quality','Plausibilitätsbericht','Verworfene Ausreißer und korrigierte Stunden.'],['linked','Wetter-Zusammenhänge analysieren','Hausverbrauch und Temperatur stundenweise verknüpfen.'],['linkedProfile','Wetteranalyse anzeigen','Stromverbrauch nach Temperaturstufen.'],['processAppliances','Geräte-Programme analysieren','Rohdaten für Waschmaschine und Trockner auswerten.'],['applianceProfile','Geräteanalyse anzeigen','Energie, Laufzeit und Anzahl erkannter Programme.'],['resetLinked','Wetteranalyse zurücksetzen','Nur verknüpfte Wetterstatistik löschen.'],['resetAppliances','Geräteprofile zurücksetzen','Nur erkannte Wasch-/Trockengänge löschen.'],['reset','Alle Archivprofile zurücksetzen','Historisches Lernprofil zurücksetzen; Archiv bleibt unverändert.']];
       const dangerous=new Set(['adopt','reset','resetAppliances','resetLinked']);
       function renderActions(){const panel=node('sem-actions');panel.textContent='';commands.forEach(([id,label,desc])=>{const wrap=elm('div','sem-action');const info=elm('div');info.append(elm('b','',label),elm('p','',desc));const b=elm('button',dangerous.has(id)?'warn':'',id==='process'||id==='recalculate'?'▶ Start':'Ausführen');b.type='button';b.addEventListener('click',()=>{if(dangerous.has(id)&&!confirm(label+'? Archivdaten und Geräte bleiben unverändert.'))return;send(id,{confirmed:dangerous.has(id)});});wrap.append(info,b);panel.append(wrap);});}
       function openSearch(field,row=null,col=null){searchTarget={field,row,col};setTab('settings');const box=node('sem-search-layer');box.textContent='';const pane=elm('div','sem-modal');pane.append(elm('b','','Symcon-Objekt suchen · '+field));const bar=elm('div','sem-searchbar');const input=elm('input');input.type='search';input.placeholder='Name, Pfad oder Variablen-ID';const b=elm('button','primary','Suchen');b.type='button';const results=elm('div');const go=()=>{if(input.value.trim().length<2){notice('Mindestens 2 Zeichen eingeben.');return;}send('search',{field,query:input.value});};b.addEventListener('click',go);input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();go();}});const close=elm('button','','Schließen');close.type='button';close.addEventListener('click',()=>{searchTarget=null;box.textContent='';});bar.append(input,b,close);pane.append(bar,results);box.append(pane);input.focus();}
       function showSearchResults(response){const pane=node('sem-search-layer').querySelector('.sem-modal');if(!pane)return;const results=pane.lastChild;results.textContent='';if(!response.matches?.length){results.append(elm('p','sem-small','Keine passenden Objekte gefunden.'));return;}response.matches.forEach(item=>{const r=elm('div','sem-search-result');r.append(elm('span','',item.path));const pick=elm('button','', '#'+item.id+' übernehmen');pick.type='button';pick.addEventListener('click',()=>{const f=state.sections.flatMap(s=>s.fields).find(x=>x.name===searchTarget.field);if(!f)return;if(searchTarget.row===null)changed(f,Number(item.id));else{const copy=listRows(f).map(x=>({...x}));copy[searchTarget.row][searchTarget.col]=Number(item.id);changed(f,copy);}searchTarget=null;node('sem-search-layer').textContent='';renderSettings();notice('Variable #'+item.id+' ausgewählt – bitte Änderungen speichern.');});r.append(pick);results.append(r);});if(response.limited)results.append(elm('p','sem-small','Nur die ersten 45 Treffer angezeigt. Suche einschränken.'));}
-      function render(){node('sem-title').textContent=kind==='manager'?'EnergyManager':'EnergyAnalyzer';node('sem-subtitle').textContent=(kind==='manager'?'Prognose & Energieflüsse':'Archiv, Wärmepumpe und Geräteprofile')+' · keine Gerätesteuerung';badge(kind==='manager'?overview().snapshot?.status:overview().history?.status);renderOverview();renderAnalysis();renderActions();if(tab==='settings')renderSettings();}
-      window.handleMessage=function(message){pending=false;node('sem-refresh').disabled=false;let r=message;if(typeof r==='string'){try{r=JSON.parse(r);}catch{notice(r);return;}}
-        if(!r||typeof r!=='object')return;if(r.type==='error'){notice(r.message||'Fehler',true);return;}
-        if(r.state){state=r.state;if(r.action==='save'||r.action==='adopt'||r.action==='refresh'){dirty={};}}render();
-        if(r.action==='search'){setTab('settings');showSearchResults(r.response||{});}else if(r.response!==undefined){const result=node('sem-response');result.textContent='';const pre=elm('pre','sem-output',JSON.stringify(r.response,null,2));result.append(pre);}
-        notice(r.response?.note||r.message||'Aktualisiert.');};
+      function render(rebuildSettings=false){
+        node('sem-title').textContent=kind==='manager'?'EnergyManager':'EnergyAnalyzer';
+        node('sem-subtitle').textContent=(kind==='manager'?'Prognose & Energieflüsse':'Archiv, Wärmepumpe und Geräteprofile')+' · keine Gerätesteuerung';
+        badge(kind==='manager'?overview().snapshot?.status:overview().history?.status);
+        renderOverview();renderAnalysis();renderActions();
+        // Do not destroy an actively edited form on every automatic snapshot update.
+        if(tab==='settings' && rebuildSettings)renderSettings();
+      }
+      // Documented Symcon HTML-SDK callback (global function declared below).
+      window.SEMDashboardReceive=function(message){
+        let packet=message;
+        try{if(typeof packet==='string')packet=JSON.parse(packet);}
+        catch(e){showError('Die Antwort aus Symcon ist kein gültiges JSON.',{antwort:String(message).slice(0,2000),fehler:String(e)});clearPending();return;}
+        if(!packet||typeof packet!=='object'){
+          showError('Symcon hat eine ungültige Nachricht gesendet.',{antwort:packet});clearPending();return;
+        }
+        const incomingId=typeof packet.requestId==='string'?packet.requestId:'';
+        // The HTML-SDK broadcasts replies to all open viewers; ignore responses
+        // to other users' searches and settings changes.
+        if(incomingId && (!pending||pending.id!==incomingId))return;
+        const isBackground=packet.action==='background'&&!incomingId;
+        const matched=!!pending && incomingId===pending.id;
+        const wasQuiet=!!(matched&&pending.quiet);
+        if(matched)clearPending();
+        if(packet.type==='error'){
+          showError(packet.message||'Fehler bei der Ausführung',Object.assign({},packet.details||{},
+            {requestId:incomingId||'nicht angegeben',aktion:packet.action||'unbekannt'}));
+          setLiveStatus('Fehler bei '+(packet.action||'Aktion'));return;
+        }
+        if(packet.state){state=packet.state;if(packet.action==='save'||packet.action==='adopt'||
+            (packet.action==='refresh'&&matched)){dirty={};}}
+        else if(packet.overview){state.overview=packet.overview;state.updatedAt=packet.serverTime||Math.floor(Date.now()/1000);}
+        lastUpdateMs=Date.now();
+        setLiveStatus('Live · '+new Date(lastUpdateMs).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+
+          ' · alle '+autoSeconds+' s');
+        // Only full-state replies require a settings redraw, preserving focused inputs.
+        render(!!packet.state);
+        if(packet.action==='search'){
+          setTab('settings');showSearchResults(packet.response||{});
+        }else if(packet.response!==undefined && packet.action!=='refresh'){
+          const result=node('sem-response');result.textContent='';
+          const pre=elm('pre','sem-output',JSON.stringify(packet.response,null,2));result.append(pre);
+          if(packet.response?.status==='error'){
+            showError(packet.response.message||'Berechnung fehlgeschlagen',packet.response);
+            return;
+          }
+        }
+        if(matched&&!wasQuiet){clearError();notice(packet.response?.note||packet.message||'Aktualisiert.');}
+        else if(isBackground){/* A background update should not clear an on-screen error. */}
+      };
+      // A low-cost read-only refresh: no archive scan and no forecast recalculation.
+      // While hidden or while an action is active, polling is suspended.
+      function autoRefresh(){
+        if(document.hidden||pending)return;
+        send('refresh',{},true);
+      }
       render();setTab(tab);
+      if(overview().uiLastError?.message){showError(overview().uiLastError.message,overview().uiLastError.details||{});}
+      setLiveStatus('Live-Abfrage alle '+autoSeconds+' s · wird verbunden');
+      autoTimer=window.setInterval(autoRefresh,autoSeconds*1000);
+      window.setTimeout(autoRefresh,3000);
+      document.addEventListener('visibilitychange',()=>{
+        if(!document.hidden && Date.now()-lastUpdateMs>autoSeconds*1000)autoRefresh();
+      });
+      window.addEventListener('beforeunload',()=>{if(autoTimer)clearInterval(autoTimer);clearPending();});
     })();
+    // Global declaration required by the Symcon HTML-SDK callback dispatcher.
+    function handleMessage(message) {
+      if (typeof window.SEMDashboardReceive === 'function') {
+        window.SEMDashboardReceive(message);
+      }
+    }
   </script>
 </div>

@@ -168,6 +168,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $elements[] = ['type' => 'Label', 'caption' => 'Qualitaetsbericht: rejectedHours, correctedHours, rejectedRawSamples und rejectedExamples in SEA_GetProfile bzw. Analyseergebnis. Keine Originaldaten werden geloescht. Bei Parameterwechsel: Analyse zuruecksetzen und neu verarbeiten.'];
         $elements[] = ['type' => 'Label', 'caption' => 'ACHTUNG: Änderungen an Variablen, Skalierungen, Grenzwerten oder Zeiträumen erfordern „Analyse zurücksetzen“. Historische Daten bleiben unverändert. Archivkandidaten werden nur vorgeschlagen, nicht automatisch übernommen.'];
         $actions = [
+            ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEA_GetDashboardTransportDiagnostics($id);'],
             ['type' => 'Button', 'caption' => 'Archivquellen prüfen (alle zugeordneten IDs)', 'onClick' => 'echo SEA_CheckSources($id);'],
             ['type' => 'Button', 'caption' => 'Archiv-Kandidaten für fehlende Quellen suchen', 'onClick' => 'echo SEA_FindArchiveCandidates($id);'],
             ['type' => 'Button', 'caption' => 'Alternative Archiv-IDs für ALLE Messgrößen finden', 'onClick' => 'echo SEA_FindArchiveAlternatives($id);'],
@@ -185,6 +186,18 @@ class EnergyAnalyzer extends IPSModuleStrict
         return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 
+    /** Fallback when the HTML-SDK transport itself fails. Callable from the instance form. */
+    public function GetDashboardTransportDiagnostics(): string
+    {
+        return json_encode([
+            'module' => 'EnergyAnalyzer',
+            'instanceId' => $this->InstanceID,
+            'serverTime' => time(),
+            'lastUiError' => json_decode($this->GetBuffer('UiLastError'), true),
+            'hint' => 'Falls Kachel-Buttons nur Fehler zeigen, in der Instanz unter Debug nach Dashboard-Fehler/Dashboard-Transport suchen.'
+        ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+    }
+
     /** IP-Symcon 9.1 HTML SDK – the instance form remains fully available. */
     public function GetVisualizationTile(): string
     {
@@ -192,7 +205,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     }
 
     /** Compact overview; never reads historical archive records during rendering. */
-    public function DashboardState(): array
+    public function DashboardOverview(): array
     {
         $raw = json_decode($this->GetBuffer('Profile'), true);
         $profile = is_array($raw) ? $raw : [];
@@ -229,27 +242,48 @@ class EnergyAnalyzer extends IPSModuleStrict
         $ap = is_array($ap) ? $ap : [];
         $linked = json_decode($this->GetLinkedProfile(), true);
         $linked = is_array($linked) ? $linked : [];
-        return SEMVisualDashboard::buildState('analyzer', $this->InstanceID,
-            $this->GetConfigurationForm(), ['history'=>$history, 'appliances'=>$ap, 'linked'=>$linked]);
+        return ['history'=>$history, 'appliances'=>$ap, 'linked'=>$linked,
+            'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
     }
 
+    /** Current cached results only. The visualization timer MUST NOT read raw archive values. */
+    public function DashboardState(): array
+    {
+        return SEMVisualDashboard::buildState('analyzer', $this->InstanceID,
+            $this->GetConfigurationForm(), $this->DashboardOverview());
+    }
+
+    /** The HTML SDK allows mixed values; JSON text is used to make the wire format deterministic. */
+    private function sendDashboardPacket(array $packet): void
+    {
+        $wire = json_encode($packet, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+            | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+        $this->UpdateVisualizationValue($wire);
+    }
+
+    /** Called only by the authenticated Symcon HTML SDK, never by external web hooks. */
     public function RequestAction(string $Ident, mixed $Value): void
     {
-        if ($Ident !== 'SEM_Dashboard') {
-            throw new InvalidArgumentException('Ungültige Aktion');
-        }
+        $action = 'unknown';
+        $requestId = '';
         try {
-            $r = SEMVisualDashboard::parseRequest($Value);
-            $action = $r['action'];
+            if ($Ident !== 'SEM_Dashboard') {
+                throw new InvalidArgumentException('Unbekannter Dashboard-Ident: ' . $Ident);
+            }
+            $request = SEMVisualDashboard::parseRequest($Value);
+            $action = $request['action'];
+            $requestId = SEMVisualDashboard::requestId($request);
             if (in_array($action, ['reset','resetAppliances','resetLinked'], true)
-                && ($r['confirmed'] ?? false) !== true) {
+                && ($request['confirmed'] ?? false) !== true) {
                 throw new InvalidArgumentException('Zurücksetzen muss bestätigt werden');
             }
             $response = match ($action) {
                 'refresh' => ['status'=>'ok'],
-                'search' => SEMVisualDashboard::searchObjects('analyzer', $this->GetConfigurationForm(), $r),
+                'ping' => ['status'=>'ok', 'instanceId'=>$this->InstanceID,
+                    'serverTime'=>time(), 'note'=>'HTML-SDK-Kommunikation erfolgreich'],
+                'search' => SEMVisualDashboard::searchObjects('analyzer', $this->GetConfigurationForm(), $request),
                 'save' => SEMVisualDashboard::saveConfiguration($this->InstanceID, 'analyzer',
-                    $this->GetConfigurationForm(), $r),
+                    $this->GetConfigurationForm(), $request),
                 'checkSources' => json_decode($this->CheckSources(), true, 512, JSON_THROW_ON_ERROR),
                 'findCandidates' => json_decode($this->FindArchiveCandidates(), true, 512, JSON_THROW_ON_ERROR),
                 'findAlternatives' => json_decode($this->FindArchiveAlternatives(), true, 512, JSON_THROW_ON_ERROR),
@@ -265,22 +299,73 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'resetLinked' => json_decode($this->ResetLinkedAnalysis(), true, 512, JSON_THROW_ON_ERROR),
                 default => throw new InvalidArgumentException('Nicht zugelassener Befehl: ' . $action)
             };
-            $this->UpdateVisualizationValue(['type'=>'state','action'=>$action,
-                'state'=>$this->DashboardState(), 'response'=>$response,
-                'message'=>'Aktion abgeschlossen: ' . $action]);
+
+            // Manual refresh and a successful settings change require the full form state.
+            // Automatic polling ONLY sends cached results/current values, not the entire form.
+            $full = ($action === 'save' || $action === 'adopt'
+                || ($action === 'refresh' && ($request['full'] ?? false) === true));
+            $packet = [
+                'type' => $full ? 'state' : 'overview',
+                'action' => $action,
+                'requestId' => $requestId,
+                'serverTime' => time(),
+                'response' => $response,
+                'message' => 'Aktion abgeschlossen: ' . $action
+            ];
+            $this->SetBuffer('UiLastError', '');
+            if ($full) {
+                $packet['state'] = $this->DashboardState();
+            } else {
+                $packet['overview'] = $this->DashboardOverview();
+            }
+            $this->SetBuffer('UiLastError', '');
+            $this->sendDashboardPacket($packet);
         } catch (Throwable $e) {
-            $this->UpdateVisualizationValue(['type'=>'error','message'=>$e->getMessage()]);
+            // Return details to the tile rather than showing only a generic Symcon error.
+            $details = [
+                'exception' => get_class($e),
+                'location' => basename($e->getFile()) . ':' . $e->getLine(),
+                'action' => $action,
+                'instanceId' => $this->InstanceID
+            ];
+            $message = trim($e->getMessage()) ?: 'Unbekannter Modulfehler';
+            $this->SetBuffer('UiLastError', json_encode(['message'=>$message,'details'=>$details],
+                JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+            if (method_exists($this, 'SendDebug')) {
+                $this->SendDebug('Dashboard-Fehler', $action . ': ' . $message
+                    . ' (' . $details['location'] . ')', 0);
+            }
+            try {
+                $this->sendDashboardPacket([
+                    'type' => 'error', 'requestId' => $requestId,
+                    'action' => $action, 'serverTime' => time(),
+                    'message' => $message, 'details' => $details
+                ]);
+            } catch (Throwable $transportError) {
+                if (method_exists($this, 'SendDebug')) {
+                    $this->SendDebug('Dashboard-Transport', $transportError->getMessage(), 0);
+                }
+                if (function_exists('IPS_LogMessage')) {
+                    IPS_LogMessage('EnergyManager UI', $action . ': ' . $message
+                        . ' | Transport: ' . $transportError->getMessage());
+                }
+            }
         }
     }
 
     private function pushDashboardState(): void
     {
-        if (method_exists($this, 'UpdateVisualizationValue')) {
-            try {
-                $this->UpdateVisualizationValue(['type'=>'state','action'=>'background',
-                    'state'=>$this->DashboardState(), 'message'=>'Analyse aktualisiert.']);
-            } catch (Throwable $e) {
-                if (method_exists($this, 'SendDebug')) { $this->SendDebug('Dashboard', $e->getMessage(), 0); }
+        if (!method_exists($this, 'UpdateVisualizationValue')) { return; }
+        // A recalculation/analysis started in the instance configuration also refreshes
+        // open tiles, without resetting their unsaved form inputs.
+        try {
+            $this->sendDashboardPacket([
+                'type' => 'overview', 'action' => 'background',
+                'serverTime' => time(), 'overview' => $this->DashboardOverview()
+            ]);
+        } catch (Throwable $e) {
+            if (method_exists($this, 'SendDebug')) {
+                $this->SendDebug('Dashboard-Aktualisierung', $e->getMessage(), 0);
             }
         }
     }

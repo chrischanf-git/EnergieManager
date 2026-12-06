@@ -154,6 +154,16 @@ final class SEMVisualDashboard
         return $data;
     }
 
+    /** Correlates broadcast SDK replies to the browser that initiated the action. */
+    public static function requestId(array $request): string
+    {
+        $id = $request['requestId'] ?? '';
+        if (!is_string($id) || strlen($id) > 60 || !preg_match('/^[A-Za-z0-9._-]{1,60}$/D', $id)) {
+            throw new InvalidArgumentException('Ungültige Dashboard-Anfragekennung');
+        }
+        return $id;
+    }
+
     /** Only settings present in the Symcon instance form are writable. */
     public static function saveConfiguration(int $instanceId, string $kind, string $form, array $request): array
     {
