@@ -1,3 +1,12 @@
+# Version 0.2.1 – Archivdatenquellen anhand vorhandener Historie finden
+
+- Aus der Diagnose 0.2.0: `archiveLogged` beschreibt nur, ob eine Quelle **jetzt** aufzeichnet. Früher gespeicherte Werte können trotzdem existieren. 0.2.1 prüft zusätzlich `AC_GetAggregationVariables()` (FirstTime, LastTime, RecordCount, AggregationActive).
+- `Archivquellen prüfen` zeigt jetzt zusätzlich den **echten Variablennamen und Objektpfad**, RecordCount, Start-/Endzeit der Archivdaten und ob die Historie im gewählten Zeitraum liegt. In 0.2.0 war `name` nur eine Bezeichnung der Rolle.
+- `Archiv-Kandidaten für fehlende Quellen suchen` zeigt anhand des Archivindexes passende Archivvariablen (auch wenn die Aufzeichnung derzeit deaktiviert ist), max. 7 pro Rolle. Kein vollständiger Rohdatenabruf; kein automatisches Umstellen. Ob ein Kandidat den korrekten Messpunkt beschreibt, muss manuell bestätigt werden.
+- Historische Quellen mit ausgeschalteter **aktueller** Protokollierung können jetzt analysiert werden, wenn Standardaggregation und Daten im eingestellten Zeitfenster vorhanden sind. Veraltete/in der gewählten Periode nicht vorhandene Quellen bleiben gesperrt.
+- Bei einer geänderten Variablenzuordnung muss die laufende Analyse zurückgesetzt werden, bevor die neuen Quellen eingelernt werden. Bisherige laufende EnergyManager-Instanz/`SEM_GetForecast()` unverändert.
+- Das Update ändert **keine Archiveinstellungen, keine Messwerte, keine Variablen oder Geräte**, sondern liest nur.
+
 # Update 0.1.5 – Zwei logische Speichergruppen (BYD + EcoFlow)
 
 - BYD bleibt mit allen bisherigen Property-Namen und Zuordnungen erhalten.

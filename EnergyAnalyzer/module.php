@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.2.0 – read-only historical archive profiler.
+ * EnergyAnalyzer 0.2.1 – archive source discovery and historical profiler.
  * Processes one calendar-independent chunk per call, stores aggregates only.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
@@ -51,20 +51,21 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.2.0: historische Muster, rein LESEND. Speichert nur kompakte Monats-/Wochentags-/Stundenprofile. Keine Ermittlung von Wärmepumpenlaufzeiten in dieser Basisversion.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.2.1: Archivdaten und historische Quellen finden; rein LESEND. Speichert nur kompakte Monats-/Wochentags-/Stundenprofile. Noch kein Wärmepumpen-Laufzeitmodell.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
             ['type' => 'CheckBox', 'name' => 'AutoContinue', 'caption' => 'Analyse regelmäßig im Hintergrund fortsetzen (Standard AUS)'],
             ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Abstand zwischen zwei Analyseschritten (Minuten)', 'minimum' => 5, 'maximum' => 120],
-            ['type' => 'Label', 'caption' => 'WICHTIG: Nur echte Messvariablen auswählen, die im Archiv als STANDARD (nicht ZÄHLER) geloggt werden. Leistung W ist kein Energiezähler in kWh. Nach jeder Änderung an Zeitraum/Quellen/Skalierung Analyse zurücksetzen.'],
+            ['type' => 'Label', 'caption' => 'Quellen: Messwerte mit Aggregation STANDARD (nicht ZÄHLER). Der aktuelle Logging-Status AUS bedeutet nicht, dass alte Archivdaten fehlen. Mit Archiv-Kandidaten suchen die historisch verwendeten Variablen-IDs finden; Vorschläge manuell prüfen und auswählen. Nach einer Änderung der Zuordnung/Skalierung Analyse zurücksetzen.'],
         ];
         foreach (self::ROLES as $role => $label) {
             $elements[] = ['type' => 'SelectVariable', 'name' => $role . 'Variable', 'caption' => $label . ' – Messvariable', 'validVariableTypes' => [1,2]];
             $elements[] = ['type' => 'NumberSpinner', 'name' => $role . 'Scale', 'caption' => $label . ' – Rohwertfaktor (z. B. KNX 0,1; kW 1000)', 'digits' => 3];
         }
         $actions = [
-            ['type' => 'Button', 'caption' => 'Archivquellen prüfen (nur lesen)', 'onClick' => 'echo SEA_CheckSources($id);'],
+            ['type' => 'Button', 'caption' => 'Archivquellen prüfen (inkl. historischer Daten)', 'onClick' => 'echo SEA_CheckSources($id);'],
+            ['type' => 'Button', 'caption' => 'Archiv-Kandidaten für fehlende Quellen suchen', 'onClick' => 'echo SEA_FindArchiveCandidates($id);'],
             ['type' => 'Button', 'caption' => 'Nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessNext($id);'],
             ['type' => 'Button', 'caption' => 'Ergebnis anzeigen', 'onClick' => 'echo SEA_GetProfile($id);'],
             ['type' => 'Button', 'caption' => 'Analyse zurücksetzen (Bestätigung durch Klick)', 'onClick' => 'echo SEA_ResetAnalysis($id);']
@@ -72,28 +73,209 @@ class EnergyAnalyzer extends IPSModuleStrict
         return json_encode(['elements'=>$elements,'actions'=>$actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 
-    /** Read-only source validation; never autoselects potentially wrong measurement scopes. */
+    /**
+     * Read-only source validation. LoggingStatus tells whether NEW values are recorded,
+     * not whether historical values exist. An inactive source may be usable for training.
+     * We never change archive logging settings or source assignments automatically.
+     */
     public function CheckSources(): string
     {
         $archive = $this->archive();
+        $index = [];
+        $indexError = null;
+        if ($archive > 0) {
+            try {
+                $index = $this->archiveIndex($archive);
+            } catch (Throwable $e) {
+                $indexError = $e->getMessage();
+            }
+        }
+        $now = time();
+        $windowStart = strtotime('-' . max(1, min(10, $this->ReadPropertyInteger('HistoryYears'))) . ' years', $now);
+        if ($windowStart === false) { $windowStart = $now - 365 * 86400; }
         $out = [];
-        foreach (self::ROLES as $role => $name) {
+        foreach (self::ROLES as $role => $roleName) {
             $id = $this->ReadPropertyInteger($role . 'Variable');
             if ($id === 0) { continue; }
-            $out[$role] = ['id'=>$id, 'name'=>$name, 'exists'=>IPS_VariableExists($id),
-                'archiveLogged'=>false, 'aggregationType'=>null, 'usable'=>false];
-            if ($archive <= 0 || !IPS_VariableExists($id)) { continue; }
+            $exists = IPS_VariableExists($id);
+            $meta = $index[$id] ?? [];
+            $first = (int)($meta['FirstTime'] ?? 0);
+            $last = (int)($meta['LastTime'] ?? 0);
+            $records = max(0, (int)($meta['RecordCount'] ?? 0));
+            $hasHistory = $records > 0 || ($first > 0 && $last >= $first);
+            $inWindow = $hasHistory && $first <= $now && $last >= $windowStart;
+            $info = [
+                'id' => $id,
+                'role' => $roleName,
+                'name' => $exists ? IPS_GetName($id) : null,
+                'path' => $exists ? $this->objectPath($id) : null,
+                'exists' => $exists,
+                'archiveLogged' => false, // preserved for compatibility: currently active!
+                'aggregationType' => null,
+                'historicalRecordCount' => $records,
+                'firstArchiveTs' => $first > 0 ? $first : null,
+                'lastArchiveTs' => $last > 0 ? $last : null,
+                'hasHistory' => $hasHistory,
+                'historyInSelectedPeriod' => $inWindow,
+                'usable' => false
+            ];
+            if ($archive <= 0 || !$exists) { $out[$role] = $info; continue; }
             try {
                 $logged = AC_GetLoggingStatus($archive, $id);
-                $type = function_exists('AC_GetAggregationType') ? AC_GetAggregationType($archive, $id) : null;
-                $out[$role]['archiveLogged'] = $logged;
-                $out[$role]['aggregationType'] = $type;
-                $out[$role]['usable'] = $logged && $type === 0;
-                if ($type === null) { $out[$role]['note'] = 'aggregation_type_unverified'; }
-                if ($type === 1) { $out[$role]['note'] = 'counter_not_power'; }
-            } catch (Throwable $e) { $out[$role]['error'] = $e->getMessage(); }
+                $type = AC_GetAggregationType($archive, $id);
+                $info['archiveLogged'] = $logged;
+                $info['aggregationType'] = $type;
+                $info['usable'] = ($type === 0) && ($logged || $inWindow);
+                if ($type === 1) {
+                    $info['note'] = 'counter_not_standard_measurement';
+                } elseif (!$logged && $inWindow) {
+                    $info['note'] = 'historical_data_available_but_no_new_logging';
+                } elseif (!$logged && $hasHistory) {
+                    $info['note'] = 'history_outside_selected_period';
+                } elseif (!$logged) {
+                    $info['note'] = 'no_historical_data_and_logging_off';
+                } elseif (!$hasHistory) {
+                    $info['note'] = 'logging_on_but_no_history_confirmed';
+                }
+            } catch (Throwable $e) {
+                $info['error'] = $e->getMessage();
+            }
+            $out[$role] = $info;
         }
-        return $this->json(['archiveInstance'=>$archive, 'sources'=>$out]);
+        $report = ['archiveInstance' => $archive, 'analysisWindowStart' => $windowStart,
+            'indexedArchiveVariables' => count($index), 'sources' => $out];
+        if ($indexError !== null) { $report['archiveIndexError'] = $indexError; }
+        return $this->json($report);
+    }
+
+    /**
+     * Find archived source candidates from the archive index ONLY (no large history reads).
+     * Matches are suggestions, never automatically adopted. Includes archived inactive IDs.
+     */
+    public function FindArchiveCandidates(): string
+    {
+        $archive = $this->archive();
+        if ($archive <= 0) { return $this->json(['status'=>'unavailable','reason'=>'archive_missing']); }
+        try {
+            $index = $this->archiveIndex($archive);
+        } catch (Throwable $e) {
+            return $this->json(['status'=>'unavailable','reason'=>'archive_index_failed','message'=>$e->getMessage()]);
+        }
+        $sourceCheck = json_decode($this->CheckSources(), true);
+        $missingRoles = [];
+        foreach (self::ROLES as $role => $name) {
+            if (!(($sourceCheck['sources'][$role]['usable'] ?? false) === true)) {
+                $missingRoles[$role] = $name;
+            }
+        }
+        $candidates = array_fill_keys(array_keys($missingRoles), []);
+        $now = time();
+        $windowStart = (int)($sourceCheck['analysisWindowStart'] ?? 0);
+        $checked = 0;
+        $maxScan = 20000; // bounded object traversal on a small SymBox
+        foreach ($index as $id => $meta) {
+            if (++$checked > $maxScan) { break; }
+            if ((int)($meta['AggregationType'] ?? -1) !== 0 || !IPS_VariableExists($id)) { continue; }
+            $first = (int)($meta['FirstTime'] ?? 0);
+            $last = (int)($meta['LastTime'] ?? 0);
+            $records = max(0, (int)($meta['RecordCount'] ?? 0));
+            if ($records === 0 && ($first === 0 || $last < $first)) { continue; }
+            $path = $this->objectPath($id);
+            $inWindow = $first <= $now && $last >= $windowStart;
+            foreach ($missingRoles as $role => $_) {
+                $score = $this->candidateScore($role, $path);
+                if ($score <= 0) { continue; }
+                $chosen = $this->ReadPropertyInteger($role . 'Variable');
+                $candidates[$role][] = [
+                    'id'=>$id, 'path'=>$path,
+                    'currentSelection'=>$id === $chosen,
+                    'activeLogging'=>(bool)($meta['AggregationActive'] ?? false),
+                    'historicalRecordCount'=>$records,
+                    'firstArchiveTs'=>$first > 0 ? $first : null,
+                    'lastArchiveTs'=>$last > 0 ? $last : null,
+                    'inSelectedPeriod'=>$inWindow,
+                    'rank'=>$score + ($inWindow ? 30 : 0)
+                        + ((bool)($meta['AggregationActive'] ?? false) ? 10 : 0)
+                        + ($id === $chosen ? 15 : 0)
+                ];
+            }
+        }
+        foreach ($candidates as $role => &$choices) {
+            usort($choices, static function (array $a, array $b): int {
+                return ($b['rank'] <=> $a['rank'])
+                    ?: (($b['lastArchiveTs'] ?? 0) <=> ($a['lastArchiveTs'] ?? 0))
+                    ?: ($b['historicalRecordCount'] <=> $a['historicalRecordCount']);
+            });
+            $choices = array_slice($choices, 0, 7);
+        }
+        unset($choices);
+        return $this->json([
+            'status'=>'ok', 'archiveInstance'=>$archive,
+            'indexedArchiveVariables'=>count($index), 'inspectedVariables'=>min($checked, $maxScan),
+            'scanLimited'=>count($index)>$maxScan,
+            'analysisWindowStart'=>$windowStart,
+            'missingRoles'=>$missingRoles,
+            'candidates'=>$candidates,
+            'note'=>'Nur Hinweise: keine automatische Zuordnung oder Aktivierung der Archivierung. Unbedingt Messpunkt, Einheit und richtige Variablen-ID pruefen.'
+        ]);
+    }
+
+    private function archiveIndex(int $archive): array
+    {
+        if (!function_exists('AC_GetAggregationVariables')) {
+            throw new RuntimeException('AC_GetAggregationVariables not available');
+        }
+        $entries = AC_GetAggregationVariables($archive, false);
+        if (!is_array($entries)) { throw new RuntimeException('invalid_archive_index'); }
+        $out = [];
+        foreach ($entries as $entry) {
+            if (!is_array($entry)) { continue; }
+            $id = (int)($entry['VariableID'] ?? 0);
+            if ($id > 0) { $out[$id] = $entry; }
+        }
+        return $out;
+    }
+
+    private function objectPath(int $id): string
+    {
+        $names = [];
+        for ($depth=0; $depth<12 && $id>0; $depth++) {
+            try {
+                $names[] = IPS_GetName($id);
+                $id = IPS_GetParent($id);
+            } catch (Throwable $e) { break; }
+        }
+        return implode('\\', array_reverse($names));
+    }
+
+    private function candidateScore(string $role, string $path): int
+    {
+        $has = static fn(string $regex): bool => preg_match($regex, $path) === 1;
+        switch ($role) {
+            case 'HousePower':
+                return $has('/hausverbrauch|hausleistung|haushaltsverbrauch/iu') && !$has('/ecoflow/iu') ? 80 : 0;
+            case 'PvPower':
+                return $has('/pv.{0,15}leistung|photovoltaik.{0,15}leistung|erzeugungsleistung/iu') ? 65 : 0;
+            case 'OutsideC':
+                return $has('/au(?:ß|ss)en.{0,20}temp|aussentemp|outside.{0,15}temp|au(?:ß|ss)enf(?:ü|ue)hler/iu') ? 90 : 0;
+            case 'HotWaterC':
+                return $has('/warmwasser|\bww\b/iu') && !$has('/soll|target/iu') ? ($has('/ist|actual/iu') ? 95 : 65) : 0;
+            case 'HotWaterTargetC':
+                return $has('/warmwasser|\bww\b/iu') && $has('/soll|target/iu') ? 95 : 0;
+            case 'FlowC':
+                return $has('/vorlauf|flow.{0,12}temp/iu') ? 90 : 0;
+            case 'ReturnC':
+                return $has('/r(?:ü|ue)cklauf|return.{0,12}temp/iu') ? 90 : 0;
+            case 'BydSoc':
+                return $has('/byd/iu') && $has('/soc|ladezustand|batteriestand/iu') ? 90 : 0;
+            case 'BydPower':
+                return $has('/byd/iu') && $has('/akku|batterie/iu') && $has('/leistung|power/iu') ? 90 : 0;
+            case 'EcoSoc':
+                return $has('/ecoflow/iu') && $has('/soc|ladezustand|batteriestand/iu') ? 90 : 0;
+            case 'EcoPower':
+                return $has('/ecoflow/iu') && $has('/batterie|akku/iu') && $has('/leistung|power/iu') ? 90 : 0;
+        }
+        return 0;
     }
 
     public function ResetAnalysis(): string

@@ -19,6 +19,8 @@ class IPSModuleStrict {
     public function set(string $k,mixed $v):void{$this->p[$k]=$v;}
 }
 function IPS_GetInstanceListByModuleID(string $id):array{return [8000];}
+function IPS_GetName(int $id):string{return $id===100 ? 'Hausleistung' : 'Test';}
+function IPS_GetParent(int $id):int{return 0;}
 function IPS_InstanceExists(int $id):bool{return $id===8000;}
 function IPS_VariableExists(int $id):bool{return $id===100;}
 function AC_GetLoggingStatus(int $archive,int $id):bool{return $archive===8000 && $id===100;}
