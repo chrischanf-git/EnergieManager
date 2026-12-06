@@ -3,13 +3,14 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.3.0 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.3.2 – plausible and robust multi-source archive analysis.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
 require_once __DIR__ . '/libs/Plausibility.php';
 require_once __DIR__ . '/libs/ApplianceCycles.php';
 require_once __DIR__ . '/../libs/VisualDashboard.php';
+require_once __DIR__ . '/../libs/ConsumptionModel.php';
 
 class EnergyAnalyzer extends IPSModuleStrict
 {
@@ -19,6 +20,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     private const ARCHIVE_MODULE = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
     private const ROLES = [
         'HousePower' => 'Hausleistung – gesamter Hausverbrauch W',
+        'WallboxPower' => 'Wallbox-Ladeleistung W (für bereinigtes Hausprofil)',
         'GridPower' => 'Netzbezug / Netzleistung W',
         'WasherPower' => 'Waschmaschine – Leistung W',
         'DryerPower' => 'Trockner – Leistung W',
@@ -90,7 +92,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.0: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.2: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
@@ -132,6 +134,7 @@ class EnergyAnalyzer extends IPSModuleStrict
                 ['name' => 'toDate', 'caption' => 'Bis (inkl.)', 'width' => '115px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox', 'validate' => '^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$']]
             ]
         ];
+        $elements[] = ['type' => 'Label', 'caption' => 'Für EnergyManager-Hausmodus 2 (Hauswert MIT Wallbox) ist zusätzlich die ARCHIVIERTE Wallbox-Leistung notwendig. Nur bei zeitgleichen Leistungswerten kann ein sicher bereinigtes Haushaltsprofil gelernt werden. Ohne Wallbox-Historie bleibt im EnergyManager die bisherige Kurzzeit-Prognose aktiv.'];
         $elements[] = ['type' => 'Label', 'caption' => 'PLAUSIBILITAET: Messausreisser ausschliessen. Zuerst werden Stundenmittel sowie Archiv-Minimum und -Maximum geprueft. Verdächtige Stunden werden anhand einzelner archivierter Werte nachgerechnet; einzelne unplausible Werte zählen dabei nicht. Bei zu wenig verwertbaren Daten bleibt die Stunde leer. Normale Lastspruenge (z. B. Waermepumpe) sollen erhalten bleiben.'];
         $elements[] = ['type' => 'CheckBox', 'name' => 'EnableQualityFiltering', 'caption' => 'Plausibilitaetspruefung der Archivwerte aktivieren (empfohlen: AN)'];
         $elements[] = ['type' => 'CheckBox', 'name' => 'EnableRawCorrections', 'caption' => 'Verdaechtige Stunden aus Rohdaten neu berechnen (empfohlen: AN)'];
@@ -174,6 +177,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Alternative Archiv-IDs für ALLE Messgrößen finden', 'onClick' => 'echo SEA_FindArchiveAlternatives($id);'],
             ['type' => 'Button', 'caption' => 'Nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessNext($id);'],
             ['type' => 'Button', 'caption' => 'Ergebnis anzeigen', 'onClick' => 'echo SEA_GetProfile($id);'],
+            ['type' => 'Button', 'caption' => 'Verbrauchsprognose-Lernmodell anzeigen (nur Cache)', 'onClick' => 'echo SEA_GetForecastModel($id);'],
             ['type' => 'Button', 'caption' => 'Plausibilitaetsbericht anzeigen', 'onClick' => 'echo SEA_GetQualityReport($id);'],
             ['type' => 'Button', 'caption' => 'Wetter und Verbrauch: nächsten Zeitabschnitt verknüpfen', 'onClick' => 'echo SEA_ProcessLinkedNext($id);'],
             ['type' => 'Button', 'caption' => 'Temperaturabhängige Analyse anzeigen', 'onClick' => 'echo SEA_GetLinkedProfile($id);'],
@@ -242,7 +246,18 @@ class EnergyAnalyzer extends IPSModuleStrict
         $ap = is_array($ap) ? $ap : [];
         $linked = json_decode($this->GetLinkedProfile(), true);
         $linked = is_array($linked) ? $linked : [];
-        return ['history'=>$history, 'appliances'=>$ap, 'linked'=>$linked,
+        $model = json_decode($this->GetBuffer('ForecastModel'), true);
+        $model = is_array($model) ? $model : [];
+        $modelSummary = [
+            'status'=>$model['status'] ?? 'not_started',
+            'generatedAt'=>$model['generatedAt'] ?? null,
+            'processedUntil'=>$model['processedUntil'] ?? null,
+            'analysisCompleted'=>$model['analysisCompleted'] ?? false,
+            'houseSamples'=>$model['houseSamples'] ?? 0,
+            'withoutWallboxSamples'=>$model['scopes']['houseWithoutWallbox']['pairedHours'] ?? 0,
+            'thermalIndicators'=>$model['thermalIndicators'] ?? [],
+        ];
+        return ['forecastModel'=>$modelSummary, 'history'=>$history, 'appliances'=>$ap, 'linked'=>$linked,
             'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
     }
 
@@ -290,6 +305,7 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'process' => json_decode($this->ProcessNext(), true, 512, JSON_THROW_ON_ERROR),
                 'profile' => ['status'=>'ok','note'=>'Diagramme im Tab Diagramme & Ergebnisse aktualisiert'],
                 'quality' => json_decode($this->GetQualityReport(), true, 512, JSON_THROW_ON_ERROR),
+                'forecastModel' => json_decode($this->GetForecastModel(), true, 512, JSON_THROW_ON_ERROR),
                 'linked' => json_decode($this->ProcessLinkedNext(), true, 512, JSON_THROW_ON_ERROR),
                 'linkedProfile' => json_decode($this->GetLinkedProfile(), true, 512, JSON_THROW_ON_ERROR),
                 'processAppliances' => json_decode($this->ProcessApplianceNext(), true, 512, JSON_THROW_ON_ERROR),
@@ -917,6 +933,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     {
         $this->SetBuffer('State', '');
         $this->SetBuffer('Profile', '');
+        $this->SetBuffer('ForecastModel', '');
         $this->SetValue('AnalysisStatus', 'zurückgesetzt');
         $this->SetValue('AnalysisSummary', '{}');
         return $this->json(['status'=>'reset', 'note'=>'Beim nächsten Analyseschritt beginnt ein neuer Durchlauf.']);
@@ -926,6 +943,19 @@ class EnergyAnalyzer extends IPSModuleStrict
     {
         $value = $this->GetBuffer('Profile');
         return $value !== '' ? $value : $this->json(['status'=>'not_started']);
+    }
+
+    /** Read-only, compact training data (no live archive query, no device control). */
+    public function GetForecastModel(): string
+    {
+        $cached = $this->GetBuffer('ForecastModel');
+        if ($cached !== '') { return $cached; }
+        $state = json_decode($this->GetBuffer('State'), true);
+        if (!is_array($state)) {
+            return $this->json(['schemaVersion'=>SEMConsumptionModel::SCHEMA_VERSION,
+                'status'=>'not_started', 'scopes'=>[]]);
+        }
+        return $this->json(SEMConsumptionModel::compile($state, time()));
     }
 
     /** Small report suitable for the instance form, without thousands of profile bins. */
@@ -1256,6 +1286,11 @@ class EnergyAnalyzer extends IPSModuleStrict
         }
         $start = (int)$state['nextTs'];
         $end = min((int)$state['endTs'], $start + max(1, min(31, $this->ReadPropertyInteger('ChunkDays'))) * 86400);
+        $newPairs = $state['pairedBins'] ?? [];
+        $newPairedSamples = $state['pairedSamples'] ?? [];
+        $newTemperature = $state['temperatureBins'] ?? [];
+        $newThermal = $state['thermalIndicators'] ?? ['warmWaterRisingHours'=>0,'jointHours'=>0];
+        $aligned = []; // Small time-aligned cache for current chunk, never persisted as raw values.
         $newBins = $state['bins'];
         $newSamples = $state['samples'];
         $newSkipped = $state['skipped'];
@@ -1367,6 +1402,9 @@ class EnergyAnalyzer extends IPSModuleStrict
                 }
             }
             // Exactly one value per role and absolute hour, even in overlaps and DST.
+            if (in_array($role, ['HousePower','WallboxPower','OutsideC','HotWaterC'], true)) {
+                $aligned[$role] = array_map(static fn(array $item): float => (float)$item['value'], $chosenHours);
+            }
             foreach ($chosenHours as $ts => $entry) {
                 $value = $entry['value'];
                 $month = (int)date('n', $ts);
@@ -1387,6 +1425,53 @@ class EnergyAnalyzer extends IPSModuleStrict
                 }
             }
         }
+        // The only safe way to exclude wallbox energy from historical house totals
+        // is to subtract measurements from the SAME absolute archive hour. Never
+        // subtract independently averaged seasonal means or an unmatched sample.
+        foreach (($aligned['HousePower'] ?? []) as $ts => $houseW) {
+            $month = (int)date('n', (int)$ts);
+            $group = (int)date('N', (int)$ts) >= 6 ? 'weekend' : 'weekday';
+            $hour = (int)date('G', (int)$ts);
+            $key = sprintf('%02d|%s|%02d', $month, $group, $hour);
+            $wallboxW = $aligned['WallboxPower'][$ts] ?? null;
+            $normalized = null;
+            if ($wallboxW !== null && $wallboxW >= 0.0 && $wallboxW <= $houseW + 100.0) {
+                $normalized = max(0.0, $houseW - $wallboxW);
+                if (!isset($newPairs['HouseNoWallbox'][$key])) {
+                    $newPairs['HouseNoWallbox'][$key] = ['n'=>0,'sum'=>0.0,'sumSquares'=>0.0];
+                }
+                $bin = &$newPairs['HouseNoWallbox'][$key];
+                ++$bin['n']; $bin['sum'] += $normalized;
+                $bin['sumSquares'] += $normalized * $normalized;
+                unset($bin);
+                $newPairedSamples['HouseNoWallbox'] = ($newPairedSamples['HouseNoWallbox'] ?? 0) + 1;
+            }
+            $outside = $aligned['OutsideC'][$ts] ?? null;
+            if ($outside !== null && is_finite($outside) && $outside >= -50 && $outside <= 60) {
+                $bandKey = (string)max(-40, min(40, (int)floor($outside / 5.0) * 5));
+                foreach (['houseTotal'=>$houseW, 'houseWithoutWallbox'=>$normalized] as $scope => $value) {
+                    if ($value === null) { continue; }
+                    if (!isset($newTemperature[$scope][$bandKey])) {
+                        $newTemperature[$scope][$bandKey] = ['n'=>0,'sum'=>0.0];
+                    }
+                    $newTemperature[$scope][$bandKey]['n']++;
+                    $newTemperature[$scope][$bandKey]['sum'] += $value;
+                }
+            }
+            if (isset($aligned['HotWaterC'][$ts])) {
+                $newThermal['jointHours'] = ($newThermal['jointHours'] ?? 0) + 1;
+                if (isset($aligned['HotWaterC'][$ts - 3600]) &&
+                    ($aligned['HotWaterC'][$ts] - $aligned['HotWaterC'][$ts - 3600]) >= 1.5) {
+                    $newThermal['warmWaterRisingHours'] = ($newThermal['warmWaterRisingHours'] ?? 0) + 1;
+                }
+            }
+        }
+        $state['sourceIds'] = array_map(static fn(array $definitions): array =>
+            array_values(array_map(static fn(array $def): int => (int)$def['id'], $definitions)), $sources);
+        $state['pairedBins'] = $newPairs;
+        $state['pairedSamples'] = $newPairedSamples;
+        $state['temperatureBins'] = $newTemperature;
+        $state['thermalIndicators'] = $newThermal;
         $state['bins'] = $newBins;
         $state['samples'] = $newSamples;
         $state['skipped'] = $newSkipped;
@@ -1397,6 +1482,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $state['nextTs'] = $end;
         $state['chunks']++;
         $this->SetBuffer('State', $this->json($state));
+        $this->SetBuffer('ForecastModel', $this->json(SEMConsumptionModel::compile($state, time())));
 
         $profiles = [];
         foreach ($newBins as $role => $bins) {

@@ -58,7 +58,7 @@ final class SEMVisualDashboard
                 if ($name === '') { continue; }
                 $targetSection = $section;
                 if ($kind === 'analyzer') {
-                    if (preg_match('/^(HousePower|GridPower|WasherPower|DryerPower|PvPower|OutsideC|HotWaterC|HotWaterTargetC|FlowC|ReturnC|BydSoc|BydPower|EcoSoc|EcoPower)(Variable|Scale)$/', $name)) {
+                    if (preg_match('/^(HousePower|WallboxPower|GridPower|WasherPower|DryerPower|PvPower|OutsideC|HotWaterC|HotWaterTargetC|FlowC|ReturnC|BydSoc|BydPower|EcoSoc|EcoPower)(Variable|Scale)$/', $name)) {
                         $targetSection = -1;
                         foreach ($sections as $index => $existing) {
                             if ($existing['title'] === 'Messquellen aus dem Archiv') { $targetSection = $index; break; }

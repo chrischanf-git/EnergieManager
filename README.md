@@ -1,3 +1,15 @@
+# EnergyManager / EnergyAnalyzer 0.3.2 – Lernende Hausverbrauchsprognose
+
+**Neu:** Der EnergyAnalyzer stellt mit `SEA_GetForecastModel($id)` ein kompaktes Prognosemodell aus den bestehenden, plausibilitätsgeprüften Archivstunden bereit. Der EnergyManager kann es nach **expliziter Freigabe** in die Stundenprognose einbeziehen – ohne mehrjährige Roharchive bei jeder Berechnung zu lesen. Für Hausmessmodus 2 wird die archivierte Wallbox-Istleistung je **identischem Stundenzeitpunkt** abgezogen, bevor die Lernwerte gebildet werden. Fehlende/alte Daten führen immer zum bisherigen Kurzzeit-Fallback.
+
+**Vor dem ersten Einsatz:** Im EnergyAnalyzer die neue Quelle **Wallbox-Ladeleistung** zuordnen (für Hausmodus 2 notwendig), die allgemeine Analyse zurücksetzen und zeitlich bis in die Gegenwart aufbauen. Im EnergyManager die Analyzer-Instanz auswählen, das Lernmodell bewusst aktivieren und auf **Werkzeuge → Lernmodell-Status** prüfen. Erst danach die Budgets in der SmartCharge-Simulation vergleichen.
+
+**Unverändert:** Bestehende HTML-Kacheln, Live-Aktualisierung, PVWetter-Prognose, BYD/EcoFlow-Zusammenfassung und `SEM_GetForecast()`-JSON-Schema v1. Keine Geräteansteuerung. Noch keine automatischen Waschzeit-Empfehlungen und keine zuverlässige separate Wärmepumpen-Strommessung.
+
+Ausführliche Hinweise, Modellqualität, sichere Fallbacks und neue Einstellungen: **[`docs/learning-forecast-v0.3.2.md`](docs/learning-forecast-v0.3.2.md)**.
+
+---
+
 # EnergyManager / EnergyAnalyzer 0.3.1 – HTML-SDK-Reparatur und Live-Aktualisierung
 
 **Behoben und erweitert:** Dashboard-Aktionen laufen über einen robusteren, eindeutig zugeordneten HTML-SDK-Kommunikationskanal. Backend-Fehler werden mit Aktion, Fehlertext, Exception-Typ und Modulzeile angezeigt; bei fehlender Rückmeldung gibt es eine verständliche Timeout-Meldung. Beide Instanzen haben **Werkzeuge → Verbindung testen**. In der Instanzkonfiguration gibt es die Rückfall-Diagnose **„HTML-SDK-Dashboard: letzten Fehler anzeigen“**.

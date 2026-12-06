@@ -3,10 +3,11 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.3.0 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.3.2 for IP-Symcon 9.1.
  * Read-only planning module. Dashboard actions affect only module settings and analysis.
  */
 require_once __DIR__ . '/../libs/VisualDashboard.php';
+require_once __DIR__ . '/../libs/ConsumptionModel.php';
 
 class EnergyManager extends IPSModuleStrict
 {
@@ -15,6 +16,11 @@ class EnergyManager extends IPSModuleStrict
         parent::Create();
         $this->RegisterPropertyInteger('PVWetterInstance', 0);
         $this->RegisterPropertyInteger('SmartChargeInstance', 0);
+        $this->RegisterPropertyInteger('EnergyAnalyzerInstance', 0);
+        $this->RegisterPropertyBoolean('UseAnalyzerForecast', false);
+        $this->RegisterPropertyInteger('AnalyzerMinSamples', 6);
+        $this->RegisterPropertyInteger('AnalyzerMaxAgeDays', 45);
+        $this->RegisterPropertyInteger('AnalyzerBlendPercent', 65);
         $this->RegisterPropertyInteger('PVForecastVariable', 0);
         $this->RegisterPropertyInteger('PvCurrentVariable', 0);
         $this->RegisterPropertyFloat('PvCurrentScale', 1.0);
@@ -111,7 +117,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.0 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.2 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -218,7 +224,17 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'SelectVariable', 'name' => 'EcoflowOutputLimit4Variable', 'caption' => 'ID 38330 Ausgangsleistungsgrenze 4 (W)', 'validVariableTypes' => [1, 2]],
                 ['type' => 'Label', 'caption' => 'NICHT als Hausverbrauch oder separate PV-Quelle zuordnen: System-Hausverbrauch (ID 33235), System-Netzleistung (ID 45106), System-PV-Leistung (ID 39685) oder WR-Wirkleistung (ID 31330), solange ihre Messpunkt-Abgrenzung ungeklärt ist. Sie können Werte des Gesamtsystems duplizieren.']
             ]],
-            ['type' => 'ExpansionPanel', 'caption' => '7. Prognose, Sicherheit und SmartCharge', 'items' => [
+            ['type' => 'ExpansionPanel', 'caption' => '7. EnergyAnalyzer – lernende Hausverbrauchsprognose', 'items' => [
+                ['type' => 'Label', 'caption' => 'Die EnergyAnalyzer-Instanz bereitet historische Stundenprofile vor. Nur lesen, KEIN direktes Durchsuchen der mehrjaehrigen Archive bei der Prognose. Das Modell wird nur genutzt, wenn es mindestens 90 Tage umfasst, hoechstens X Tage alt ist und genuegend Vergleichsstunden vorhanden sind. Bei unzureichenden Daten bleibt automatisch das bisherige Kurzzeitmodell aktiv.'],
+                ['type' => 'SelectInstance', 'name' => 'EnergyAnalyzerInstance', 'caption' => 'Instanz Symcon EnergyAnalyzer (gleiche GitHub-Modulbibliothek)'],
+                ['type' => 'CheckBox', 'name' => 'UseAnalyzerForecast', 'caption' => 'Gelerntes Modell in Stundenprognose einbeziehen (erst nach Prüfung aktivieren)'],
+                ['type' => 'NumberSpinner', 'name' => 'AnalyzerMinSamples', 'caption' => 'Mindestens historische Vergleichsstunden je Monats-/Tageszeitprofil', 'minimum' => 3, 'maximum' => 100],
+                ['type' => 'NumberSpinner', 'name' => 'AnalyzerMaxAgeDays', 'caption' => 'Maximales Alter der bis zuletzt analysierten Archivdaten (Tage)', 'minimum' => 1, 'maximum' => 180],
+                ['type' => 'NumberSpinner', 'name' => 'AnalyzerBlendPercent', 'caption' => 'Gewichtung Lernmodell gegenüber Kurzzeitprofil (%)', 'minimum' => 0, 'maximum' => 100],
+                ['type' => 'Label', 'caption' => 'HAUSMODUS 1: Aus historischem Gesamt-Hausprofil. HAUSMODUS 2 (Haus inklusive Wallbox): EnergyAnalyzer muss die WALLBOX-Leistung ebenfalls archiviert haben. Für das Lernmodell wird pro historische Stunde dieselbe Wallboxleistung von der Hausleistung abgezogen; andernfalls bleibt die bisherige Prognose bestehen. Waschmaschine/Trockner sind im Hausprofil enthalten und werden NICHT nochmals addiert.'],
+                ['type' => 'Label', 'caption' => 'Wetterkorrektur nur bei verlässlicher Prognose für die jeweilige Stunde. Temperaturwerte der Wärmepumpe sind aktuell Diagnose und dienen später dem genaueren WP-Modell; pauschal 2000 W auf die Hauslast aufschlagen ist falsch.'],
+            ]],
+            ['type' => 'ExpansionPanel', 'caption' => '8. Prognose, Sicherheit und SmartCharge', 'items' => [
                 ['type' => 'NumberSpinner', 'name' => 'SafetyMarginW', 'caption' => 'Zusätzliche Sicherheitsreserve von der PV-Leistung (W)', 'minimum' => 0],
                 ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Automatisch neu berechnen alle ... Minuten', 'minimum' => 5, 'maximum' => 60],
                 ['type' => 'NumberSpinner', 'name' => 'ForecastHours', 'caption' => 'Prognosehorizont in Stunden (maximal 24)', 'minimum' => 1, 'maximum' => 24],
@@ -231,6 +247,7 @@ class EnergyManager extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Gefundene Standardquellen JETZT übernehmen (Bestätigung)', 'onClick' => 'echo SEM_AdoptSuggestions($id);'],
             ['type' => 'Button', 'caption' => 'Prognose jetzt neu berechnen', 'onClick' => 'echo SEM_Recalculate($id);'],
             ['type' => 'Button', 'caption' => 'Diagnose anzeigen', 'onClick' => 'echo SEM_GetDiagnostics($id);'],
+            ['type' => 'Button', 'caption' => 'Lernmodell-Status anzeigen', 'onClick' => 'echo SEM_GetAnalyzerStatus($id);'],
             ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEM_GetDashboardTransportDiagnostics($id);']
         ];
         return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -275,7 +292,8 @@ class EnergyManager extends IPSModuleStrict
             'ecoflowPowerW' => $this->numberValue($this->ReadPropertyInteger('EcoflowPowerVariable')),
             'wallboxW' => $this->numberValue($this->ReadPropertyInteger('WallboxPowerVariable'))
         ];
-        return ['diagnostic'=>$diag, 'snapshot'=>$forecast, 'current'=>$live,
+        return ['analyzer'=>$diag['analyzer'] ?? ['status'=>'not_checked'],
+            'diagnostic'=>$diag, 'snapshot'=>$forecast, 'current'=>$live,
             'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
     }
 
@@ -319,6 +337,7 @@ class EnergyManager extends IPSModuleStrict
                     : throw new InvalidArgumentException('Übernahme muss bestätigt werden'),
                 'recalculate' => json_decode($this->Recalculate(), true, 512, JSON_THROW_ON_ERROR),
                 'diagnostics' => json_decode($this->GetDiagnostics(), true, 512, JSON_THROW_ON_ERROR),
+                'analyzerStatus' => json_decode($this->GetAnalyzerStatus(), true, 512, JSON_THROW_ON_ERROR),
                 default => throw new InvalidArgumentException('Nicht zugelassener Befehl: ' . $action)
             };
 
@@ -423,6 +442,85 @@ class EnergyManager extends IPSModuleStrict
     {
         $raw = $this->GetBuffer('Diagnostics');
         return $raw !== '' ? $raw : $this->json(['status' => 'not_calculated', 'note' => 'Recalculate ausführen.']);
+    }
+
+    /** Last forecast's Analyzer use, no recomputation and no archive access. */
+    public function GetAnalyzerStatus(): string
+    {
+        $diag = json_decode($this->GetBuffer('Diagnostics'), true);
+        return $this->json(is_array($diag) ? ($diag['analyzer'] ?? ['status'=>'not_checked'])
+            : ['status'=>'not_checked','note'=>'Zuerst Prognose neu berechnen.']);
+    }
+
+    /** Get a cached Analyzer model once per scheduled forecast, never during a UI refresh. */
+    private function readAnalyzerModel(int $now): array
+    {
+        $id = $this->ReadPropertyInteger('EnergyAnalyzerInstance');
+        $enabled = $this->ReadPropertyBoolean('UseAnalyzerForecast');
+        $info = ['status'=>'disabled', 'enabled'=>$enabled, 'instanceId'=>$id,
+            'usedSlots'=>0, 'weatherAdjustedSlots'=>0, 'modelAgeDays'=>null,
+            'modelScope'=>null, 'rejectionReason'=>null];
+        if (!$enabled) { return [null, $info]; }
+        if ($id <= 0 || !function_exists('IPS_InstanceExists') || !IPS_InstanceExists($id)) {
+            $info['status']='fallback'; $info['rejectionReason']='analyzer_instance_missing';
+            return [null, $info];
+        }
+        if (!function_exists('SEA_GetForecastModel')) {
+            $info['status']='fallback'; $info['rejectionReason']='analyzer_export_missing';
+            return [null, $info];
+        }
+        try {
+            $model = json_decode(SEA_GetForecastModel($id), true, 512, JSON_THROW_ON_ERROR);
+        } catch (Throwable $e) {
+            $info['status']='fallback'; $info['rejectionReason']='analyzer_read_failed';
+            $info['error']=$e->getMessage();
+            return [null, $info];
+        }
+        if (!is_array($model) || (int)($model['schemaVersion'] ?? 0) !== 1) {
+            $info['status']='fallback'; $info['rejectionReason']='analyzer_schema_unknown';
+            return [null, $info];
+        }
+        $scope = match ($this->ReadPropertyInteger('HouseMeasurementMode')) {
+            1 => 'houseTotal', 2 => 'houseWithoutWallbox', default => null
+        };
+        $info['modelScope']=$scope;
+        $processedUntil = (int)($model['processedUntil'] ?? 0);
+        $start = (int)($model['analysisStart'] ?? 0);
+        $info['modelAgeDays']=$processedUntil>0?round(($now-$processedUntil)/86400,1):null;
+        $info['trainedHouseHours']=(int)($model['houseSamples'] ?? 0);
+        $info['pairedWallboxHours']=(int)($model['scopes']['houseWithoutWallbox']['pairedHours'] ?? 0);
+        if ($scope === null) { $info['rejectionReason']='house_measurement_mode_not_confirmed'; }
+        elseif ($processedUntil <= 0 || $processedUntil > $now+3600 || $start <= 0
+            || $processedUntil - $start < 90*86400) {
+            $info['rejectionReason']='not_enough_historical_period';
+        } elseif ($now-$processedUntil > max(1,min(180,$this->ReadPropertyInteger('AnalyzerMaxAgeDays'))) * 86400) {
+            $info['rejectionReason']='analyzer_history_outdated';
+        } elseif (empty($model['scopes'][$scope]['calendar'])) {
+            $info['rejectionReason']=$scope==='houseWithoutWallbox'
+                ?'archived_wallbox_missing_or_not_aligned':'house_profile_missing';
+        }
+        // Only combine historical profiles with the CURRENT matching physical
+        // measurement point. Historic replacement IDs are allowed by the Analyzer.
+        $ids = $model['sourceIds'] ?? [];
+        if ($info['rejectionReason'] === null && is_array($ids) && $ids !== []) {
+            $houseIds = array_map('intval', is_array($ids['HousePower'] ?? null) ? $ids['HousePower'] : []);
+            if (!in_array($this->ReadPropertyInteger('HousePowerVariable'), $houseIds, true)) {
+                $info['rejectionReason']='analyzer_house_measurement_mismatch';
+            }
+            if ($scope === 'houseWithoutWallbox') {
+                $wallboxIds = array_map('intval', is_array($ids['WallboxPower'] ?? null) ? $ids['WallboxPower'] : []);
+                if (!in_array($this->ReadPropertyInteger('WallboxPowerVariable'), $wallboxIds, true)) {
+                    $info['rejectionReason']='analyzer_wallbox_measurement_mismatch';
+                }
+            }
+        }
+        if ($info['rejectionReason'] !== null) {
+            $info['status']='fallback'; return [null, $info];
+        }
+        $info['status']='ready';
+        $info['modelGeneratedAt'] = (int)($model['generatedAt'] ?? 0);
+        $info['analysisCompleted']=(bool)($model['analysisCompleted'] ?? false);
+        return [$model, $info];
     }
 
     /** Candidate scan is read-only. No implicit source selection. */
@@ -603,6 +701,8 @@ class EnergyManager extends IPSModuleStrict
         $initialPvGap = false;
         $usable = 0;
         $invalid = 0;
+        [$analyzerModel, $analyzerInfo] = $this->readAnalyzerModel($now);
+        $sourceCounts = [];
         $safety = max(0, $this->ReadPropertyInteger('SafetyMarginW'));
         $firstEnd = (int) ((floor($now / 3600) + 1) * 3600);
         for ($start = $now, $end = $firstEnd; $start < $horizonEnd && count($slots) < 25; $start = $end, $end += 3600) {
@@ -617,11 +717,44 @@ class EnergyManager extends IPSModuleStrict
                 $intervalIssues[] = 'pv_interval_missing';
                 $pvW = null;
             }
-            $temp = $this->lookupTemperature($weatherSlots, $start, $end) ?? $outsideNow;
+            $futureWeather = $this->lookupTemperature($weatherSlots, $start, $end);
+            $temp = $futureWeather ?? (($start-$now) < 3600 ? $outsideNow : null);
             $house = $this->estimateHouse($history, $start, $houseCurrent, $temp, $outdoorHistory, $hotWaterNow, $hotWaterHistory, $flowHistory);
+            // Deliberately no 24-hour extrapolation from the CURRENT outside temperature.
+            // A learned model may apply a weather adjustment only with a real forecast
+            // (or a recent measurement for the first, still-current hour).
+            if ($analyzerModel !== null && $analyzerInfo['modelScope'] !== null) {
+                $trainingTemp = $futureWeather;
+                if ($trainingTemp === null && $start-$now < 3600 && $outsideNow !== null) {
+                    $trainingTemp = $outsideNow;
+                }
+                $learned = SEMConsumptionModel::predict($analyzerModel, $start,
+                    $analyzerInfo['modelScope'], $trainingTemp,
+                    $this->ReadPropertyInteger('AnalyzerMinSamples'));
+                if ($learned['value'] !== null) {
+                    $recent = $house['value'];
+                    $learnedValue = (float)$learned['value'];
+                    if ($recent !== null && $recent > 0) {
+                        $share = max(0.0, min(1.0, $this->ReadPropertyInteger('AnalyzerBlendPercent')/100.0));
+                        $mixed = (1.0-$share)*(float)$recent + $share*$learnedValue;
+                        // The learned model may reduce the recent house load by <= 10%:
+                        // underestimating it would overstate the PV budget for SmartCharge.
+                        $mixed = max(0.90*(float)$recent, min(1.40*(float)$recent, $mixed));
+                    } else { $mixed = $learnedValue; }
+                    $house['value'] = round($mixed, 3);
+                    $house['source'] = 'analyzer_blend';
+                    $house['trainingSamples'] = $learned['samples'];
+                    $analyzerInfo['usedSlots']++;
+                    if ($learned['weatherApplied']) { $analyzerInfo['weatherAdjustedSlots']++; }
+                } else {
+                    $analyzerInfo['slotFallbacks'][$learned['reason']] =
+                        ($analyzerInfo['slotFallbacks'][$learned['reason']] ?? 0)+1;
+                }
+            }
+            $sourceCounts[$house['source']] = ($sourceCounts[$house['source']] ?? 0)+1;
             if ($house['value'] === null) {
                 $intervalIssues[] = 'house_forecast_missing';
-            } elseif (!str_starts_with($house['source'], 'archive')) {
+            } elseif (!str_starts_with($house['source'], 'archive') && $house['source'] !== 'analyzer_blend') {
                 $intervalIssues[] = 'house_fallback_estimate';
             }
                         if ($temp === null) {
@@ -692,6 +825,8 @@ class EnergyManager extends IPSModuleStrict
             $slots[] = [
                 'startTs' => $start, 'endTs' => $end,
                 'pvW' => $pvW, 'houseW' => $houseW,
+                'houseForecastSource' => $house['source'],
+                'houseTrainingSamples' => $house['trainingSamples'] ?? null,
                 'storageChargeW' => $valid ? round($storageW, 3) : null,
                 'storageNeedWh' => $storageConfigured ? $needAtStart : null,
                 'otherFlexibleW' => 0.0, 'safetyMarginW' => $safety,
@@ -718,7 +853,15 @@ class EnergyManager extends IPSModuleStrict
                 'issues' => array_values(array_unique($issues)), 'sources' => $sources, 'slots' => $slots
             ];
         }
+        if ($analyzerInfo['status'] === 'ready') {
+            $analyzerInfo['status'] = $analyzerInfo['usedSlots'] > 0 ? 'active' : 'fallback';
+            if ($analyzerInfo['usedSlots'] === 0) {
+                $analyzerInfo['rejectionReason'] = 'no_suitable_hour_in_learned_profile';
+            }
+        }
+        $analyzerInfo['forecastSources'] = $sourceCounts;
         $diag = [
+            'analyzer' => $analyzerInfo,
             'status' => $snapshot['status'], 'builtAt' => $now, 'issues' => $snapshot['issues'],
             'sourceIds' => ['pv' => $pvID, 'pvValid' => $validID, 'house' => $houseId, 'weather' => $weatherID],
             'historicalHouseHourlySamples' => count($history), 'houseMeasurementMode' => $houseMode, 'parsedPvSlots' => count($pvSlots),
@@ -1066,6 +1209,14 @@ class EnergyManager extends IPSModuleStrict
             if (stripos(IPS_GetName($id), 'SmartCharge') !== false || stripos(IPS_GetName($id), 'Luna SmartCharge') !== false) {
                 $results['SmartChargeInstance'] = ['id' => $id, 'name' => IPS_GetName($id)];
                 break;
+            }
+        }
+        // Only suggest an unambiguous EnergyAnalyzer module instance; user must confirm.
+        if (function_exists('IPS_GetInstanceListByModuleID')) {
+            $analyzerIds = IPS_GetInstanceListByModuleID('{A17A9922-7467-46E4-8340-F9A6F85B2E43}');
+            if (is_array($analyzerIds) && count($analyzerIds) === 1) {
+                $aid = (int)$analyzerIds[0];
+                $results['EnergyAnalyzerInstance'] = ['id'=>$aid,'name'=>IPS_GetName($aid)];
             }
         }
         // Suggestions for numeric sources are deliberately NOT auto-adopted: power scope / sign may differ.

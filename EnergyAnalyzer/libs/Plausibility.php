@@ -12,6 +12,7 @@ final class SEMArchivePlausibility
     /** [min, max, isolated hour delta, isolated raw delta, max within-hour spread]. */
     private const DEFAULTS = [
         'HousePower' => [0, 30000, 9500, 9500, 30000],
+        'WallboxPower' => [0, 23000, 12000, 11000, 25000],
         // Grid can be signed (+ imported, - exported) or import-only.
         'GridPower' => [-30000, 30000, 18000, 15000, 60000],
         // Real heating intervals and intermittent motor load are normal for these devices.
@@ -142,7 +143,7 @@ final class SEMArchivePlausibility
             $a = $events[$i - 1];
             $b = $events[$i];
             $c = $events[$i + 1];
-            $maxGlitchSeconds = in_array($rule['kind'] ?? '', ['HousePower', 'GridPower', 'WasherPower', 'DryerPower', 'PvPower', 'BydPower', 'EcoPower'], true) ? 120 : 600;
+            $maxGlitchSeconds = in_array($rule['kind'] ?? '', ['HousePower', 'GridPower', 'WallboxPower', 'WasherPower', 'DryerPower', 'PvPower', 'BydPower', 'EcoPower'], true) ? 120 : 600;
             if ($c['ts'] <= $b['ts'] || $c['ts'] - $b['ts'] > $maxGlitchSeconds || $b['ts'] - $a['ts'] > 3600) {
                 continue;
             }
