@@ -29,6 +29,6 @@ assert($cold['weatherApplied'] && $cold['value']>1500);
 assert($cold['value']<=1500*1.25);
 assert(SEMConsumptionModel::predict($model,$day,'unknown',null)['value']===null);
 assert(SEMConsumptionModel::predict($model,$day,'houseTotal',null,100)['value']!==null);
-assert(SEMConsumptionModel::predict($model,mktime(12,0,0,1,1,2027),'houseTotal',null)['value']===null);
+assert(SEMConsumptionModel::predict($model,mktime(12,0,0,1,1,2027),'houseTotal',null)['value']===2000.0); // broader paired-safe fallback
 assert(SEMConsumptionModel::predict(['schemaVersion'=>2],$day,'houseTotal',null)['value']===null);
 echo "PASS: calendar forecast, paired wallbox removal, weather bounds, cold days, missing sample fallback\n";

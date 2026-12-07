@@ -11,6 +11,7 @@ require_once __DIR__ . '/libs/Plausibility.php';
 require_once __DIR__ . '/libs/ApplianceCycles.php';
 require_once __DIR__ . '/libs/ArchiveStateCodec.php';
 require_once __DIR__ . '/libs/ArchiveShardState.php';
+require_once __DIR__ . '/libs/WallboxEpoch.php';
 require_once __DIR__ . '/../libs/VisualDashboard.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
 
@@ -43,6 +44,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         parent::Create();
         $this->RegisterPropertyInteger('ArchiveInstance', 0);
         $this->RegisterPropertyInteger('HistoryYears', 3);
+        // Empty = time of first archived wallbox power; optional explicit local installation date.
+        $this->RegisterPropertyString('WallboxInstalledAt', '');
         $this->RegisterPropertyInteger('ChunkDays', 14);
         $this->RegisterPropertyBoolean('AutoContinue', false);
         $this->RegisterPropertyBoolean('ArchiveProgressLogging', true);
@@ -119,7 +122,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.4: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.6: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
@@ -163,7 +166,8 @@ class EnergyAnalyzer extends IPSModuleStrict
                 ['name' => 'toDate', 'caption' => 'Bis (inkl.)', 'width' => '115px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox', 'validate' => '^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$']]
             ]
         ];
-        $elements[] = ['type' => 'Label', 'caption' => 'Für EnergyManager-Hausmodus 2 (Hauswert MIT Wallbox) ist zusätzlich die ARCHIVIERTE Wallbox-Leistung notwendig. Nur bei zeitgleichen Leistungswerten kann ein sicher bereinigtes Haushaltsprofil gelernt werden. Ohne Wallbox-Historie bleibt im EnergyManager die bisherige Kurzzeit-Prognose aktiv.'];
+        $elements[] = ['type' => 'Label', 'caption' => 'WALLBOX NEU HINZUGEKOMMEN: Bis zur Inbetriebnahme war der komplette Hausverbrauch ohne E-Auto. Diese vollen Stunden werden als Hausverbrauch ohne Wallbox gelernt. AB Inbetriebnahme wird die zeitgleich gemessene Wallbox-Istleistung abgezogen; fehlende Wallbox-Messwerte gelten danach NICHT als null. Leer = Zeitpunkt des ersten archivierten Wallbox-Leistungswerts automatisch verwenden. Bei abweichendem Einbaudatum den tatsächlichen Zeitpunkt manuell setzen.'];
+        $elements[] = ['type' => 'ValidationTextBox', 'name' => 'WallboxInstalledAt', 'caption' => 'Wallbox eingebaut / erster moeglicher Ladevorgang (leer = erste Wallbox-Archivaufzeichnung; YYYY-MM-DD oder YYYY-MM-DD HH:MM)', 'validate' => '^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}([ ]+[0-9]{2}:[0-9]{2})?$'];
         $elements[] = ['type' => 'Label', 'caption' => 'PLAUSIBILITAET: Messausreisser ausschliessen. Zuerst werden Stundenmittel sowie Archiv-Minimum und -Maximum geprueft. Verdächtige Stunden werden anhand einzelner archivierter Werte nachgerechnet; einzelne unplausible Werte zählen dabei nicht. Bei zu wenig verwertbaren Daten bleibt die Stunde leer. Normale Lastspruenge (z. B. Waermepumpe) sollen erhalten bleiben.'];
         $elements[] = ['type' => 'CheckBox', 'name' => 'EnableQualityFiltering', 'caption' => 'Plausibilitaetspruefung der Archivwerte aktivieren (empfohlen: AN)'];
         $elements[] = ['type' => 'CheckBox', 'name' => 'EnableRawCorrections', 'caption' => 'Verdaechtige Stunden aus Rohdaten neu berechnen (empfohlen: AN)'];
@@ -203,6 +207,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEA_GetDashboardTransportDiagnostics($id);'],
             ['type' => 'Button', 'caption' => 'Archiv-Zwischenspeicher prüfen (Fortschritt / gesicherte Teilmodelle)', 'onClick' => 'echo SEA_GetArchiveStorageDiagnostics($id);'],
             ['type' => 'Button', 'caption' => 'Archivquellen prüfen (alle zugeordneten IDs)', 'onClick' => 'echo SEA_CheckSources($id);'],
+            ['type' => 'Button', 'caption' => 'Wallbox-Installationsgrenze prüfen', 'onClick' => 'echo SEA_GetWallboxBoundary($id);'],
             ['type' => 'Button', 'caption' => 'Archiv-Kandidaten für fehlende Quellen suchen', 'onClick' => 'echo SEA_FindArchiveCandidates($id);'],
             ['type' => 'Button', 'caption' => 'Alternative Archiv-IDs für ALLE Messgrößen finden', 'onClick' => 'echo SEA_FindArchiveAlternatives($id);'],
             ['type' => 'Button', 'caption' => 'Nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessNext($id);'],
@@ -294,6 +299,10 @@ class EnergyAnalyzer extends IPSModuleStrict
             $model = $this->readArchiveBuffer('ForecastModel') ?? [];
             if ($model === [] && $state !== []) {
                 $model = SEMConsumptionModel::compile($state, time());
+                if (($state['wallboxNormalizationVersion'] ?? 0) < 2
+                    && $this->ReadPropertyInteger('WallboxPowerVariable') > 0) {
+                    $model['status'] = 'migration_required';
+                }
             }
         } catch (Throwable $e) { $model = ['status'=>'error','storageError'=>$e->getMessage()]; }
         $modelSummary = [
@@ -303,6 +312,8 @@ class EnergyAnalyzer extends IPSModuleStrict
             'analysisCompleted'=>$model['analysisCompleted'] ?? false,
             'houseSamples'=>$model['houseSamples'] ?? 0,
             'withoutWallboxSamples'=>$model['scopes']['houseWithoutWallbox']['pairedHours'] ?? 0,
+            'beforeWallboxHours'=>$model['scopes']['houseWithoutWallbox']['preInstallationHours'] ?? 0,
+            'measuredWallboxHours'=>$model['scopes']['houseWithoutWallbox']['measuredWallboxHours'] ?? 0,
             'thermalIndicators'=>$model['thermalIndicators'] ?? [],
             'storageError'=>$model['storageError'] ?? null,
         ];
@@ -350,6 +361,7 @@ class EnergyAnalyzer extends IPSModuleStrict
                     $this->GetConfigurationForm(), $request),
                 'storageDiagnostics' => json_decode($this->GetArchiveStorageDiagnostics(), true, 512, JSON_THROW_ON_ERROR),
                 'checkSources' => json_decode($this->CheckSources(), true, 512, JSON_THROW_ON_ERROR),
+                'wallboxBoundary' => json_decode($this->GetWallboxBoundary(), true, 512, JSON_THROW_ON_ERROR),
                 'findCandidates' => json_decode($this->FindArchiveCandidates(), true, 512, JSON_THROW_ON_ERROR),
                 'findAlternatives' => json_decode($this->FindArchiveAlternatives(), true, 512, JSON_THROW_ON_ERROR),
                 'process' => json_decode($this->ProcessNext(), true, 512, JSON_THROW_ON_ERROR),
@@ -781,6 +793,24 @@ class EnergyAnalyzer extends IPSModuleStrict
     }
 
     /** Read-only validation of all old and new IDs; preserves the familiar sources[role] keys. */
+    /** Diagnostic only: reads archive metadata, not historic raw values. */
+    public function GetWallboxBoundary(): string
+    {
+        $checked = json_decode($this->CheckSources(), true);
+        try {
+            $resolved = SEMWallboxEpoch::resolve(
+                $this->ReadPropertyString('WallboxInstalledAt'),
+                is_array($checked) ? ($checked['sources']['WallboxPower']['selectedVariables'] ?? []) : []
+            );
+            return $this->json(['status' => $resolved['timestamp'] === null ? 'unavailable' : 'ok'] + $resolved + [
+                'rule' => 'Vollstaendige Stunden VOR dem Einbau: Wallbox = 0 W. Danach ausschliesslich gemessene Wallbox-Leistung.',
+                'note' => 'Bei Installation vor der ersten Archivaufzeichnung den Zeitpunkt manuell einstellen.'
+            ]);
+        } catch (Throwable $e) {
+            return $this->json(['status' => 'error', 'message' => $e->getMessage()]);
+        }
+    }
+
     public function CheckSources(): string
     {
         $archive = $this->archive();
@@ -1047,6 +1077,18 @@ class EnergyAnalyzer extends IPSModuleStrict
         if (!is_array($state)) {
             return $this->json(['schemaVersion'=>SEMConsumptionModel::SCHEMA_VERSION,
                 'status'=>'not_started', 'scopes'=>[]]);
+        }
+        // A 0.3.5 checkpoint cannot be upgraded by relabeling its paired bins:
+        // all pre-installation unpaired house hours were previously discarded.
+        // Force an explicit, safe rebuild instead of silently publishing an
+        // incomplete learned profile. No reset happens automatically.
+        if (($state['wallboxNormalizationVersion'] ?? 0) < 2
+            && $this->ReadPropertyInteger('WallboxPowerVariable') > 0) {
+            return $this->json(['schemaVersion'=>SEMConsumptionModel::SCHEMA_VERSION,
+                'status'=>'migration_required',
+                'reason'=>'wallbox_installation_history_requires_reanalysis',
+                'note'=>'Einmal Analyse zuruecksetzen und nach Version 0.3.6 neu auswerten. Vor dem Einbau werden komplette Stunden als hausverbrauch-ohne-wallbox verarbeitet.',
+                'processedUntil'=>$state['nextTs'] ?? null, 'scopes'=>[]]);
         }
         return $this->json(SEMConsumptionModel::compile($state, time()));
     }
@@ -1356,6 +1398,14 @@ class EnergyAnalyzer extends IPSModuleStrict
             }
         }
         if ($sources === []) { return $this->failure('no_usable_standard_archived_sources'); }
+        try {
+            $wallboxEpoch = SEMWallboxEpoch::resolve(
+                $this->ReadPropertyString('WallboxInstalledAt'),
+                $sourceCheck['sources']['WallboxPower']['selectedVariables'] ?? []
+            );
+        } catch (Throwable $e) {
+            return $this->failure('invalid_wallbox_installation_date', ['message'=>$e->getMessage()]);
+        }
         // Fingerprint includes all selected IDs, validity periods, priorities and scaling.
         // A changed definition cannot silently corrupt existing aggregate bins.
         try { $customRules = $this->plausibilityRules(); }
@@ -1365,7 +1415,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         $rawCheckCap = max(1, min(60, $this->ReadPropertyInteger('MaxRawChecksPerStep')));
         $minRawCoverage = max(50, min(100, $this->ReadPropertyInteger('MinRawCoveragePercent')));
         $fingerprint = hash('sha256', $this->json([
-            'model' => 'stitched-sources-quality-v2', 'archive' => $archive,
+            'model' => 'stitched-sources-wallbox-epoch-v3', 'archive' => $archive,
+            'wallboxEpoch' => $wallboxEpoch,
             'years' => $this->ReadPropertyInteger('HistoryYears'), 'definitions' => $groups,
             'qualityFilter' => $qualityEnabled, 'rawCorrections' => $rawCorrectionsEnabled,
             'rawCheckCap' => $rawCheckCap, 'rawCoverage' => $minRawCoverage,
@@ -1389,13 +1440,17 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'nextTs' => $start, 'endTs' => intdiv($now, 3600) * 3600,
                 'chunks' => 0, 'bins' => [], 'samples' => [], 'skipped' => [],
                 'sourceSamples' => [], 'overlapsDiscarded' => [], 'additionalSourceSamples' => [],
+                'wallboxNormalizationVersion' => 2,
+                'wallboxInstallation' => $wallboxEpoch,
                 'quality' => ['suspiciousHours'=>[], 'correctedHours'=>[], 'rejectedHours'=>[],
                     'rejectedRawSamples'=>[], 'rawChecks'=>0, 'rawCheckCapHits'=>0,
                     'reasons'=>[], 'rejectedExamples'=>[]]
             ];
         }
         if (($state['fingerprint'] ?? '') !== $fingerprint) {
-            return $this->failure('configuration_changed_reset_required');
+            return $this->failure('configuration_changed_reset_required', [
+                'hint'=>'Ab Version 0.3.6 werden Stunden VOR Wallbox-Einbau als wallboxfrei eingelernt. Eine fruehere Analyse muss einmal bewusst zurueckgesetzt und neu erstellt werden. Originalarchiv bleibt erhalten.'
+            ]);
         }
         if ($state['nextTs'] >= $state['endTs']) {
             $this->SetValue('AnalysisStatus', 'fertig');
@@ -1551,9 +1606,13 @@ class EnergyAnalyzer extends IPSModuleStrict
             $hour = (int)date('G', (int)$ts);
             $key = sprintf('%02d|%s|%02d', $month, $group, $hour);
             $wallboxW = $aligned['WallboxPower'][$ts] ?? null;
-            $normalized = null;
-            if ($wallboxW !== null && $wallboxW >= 0.0 && $wallboxW <= $houseW + 100.0) {
-                $normalized = max(0.0, $houseW - $wallboxW);
+            $normalizedReading = SEMWallboxEpoch::normalize(
+                (float)$houseW, $wallboxW === null ? null : (float)$wallboxW,
+                (int)$ts, $wallboxEpoch['timestamp']
+            );
+            $normalized = $normalizedReading['value'];
+            $origin = $normalizedReading['origin'];
+            if ($normalized !== null) {
                 if (!isset($newPairs['HouseNoWallbox'][$key])) {
                     $newPairs['HouseNoWallbox'][$key] = ['n'=>0,'sum'=>0.0,'sumSquares'=>0.0];
                 }
@@ -1562,6 +1621,11 @@ class EnergyAnalyzer extends IPSModuleStrict
                 $bin['sumSquares'] += $normalized * $normalized;
                 unset($bin);
                 $newPairedSamples['HouseNoWallbox'] = ($newPairedSamples['HouseNoWallbox'] ?? 0) + 1;
+                $counter = $origin === 'pre_installation' ? 'HouseBeforeWallbox' : 'HouseWithMeasuredWallbox';
+                $newPairedSamples[$counter] = ($newPairedSamples[$counter] ?? 0) + 1;
+            } else {
+                $newPairedSamples['HouseMissingWallboxAfterInstall'] =
+                    ($newPairedSamples['HouseMissingWallboxAfterInstall'] ?? 0) + 1;
             }
             $outside = $aligned['OutsideC'][$ts] ?? null;
             if ($outside !== null && is_finite($outside) && $outside >= -50 && $outside <= 60) {
@@ -1587,6 +1651,8 @@ class EnergyAnalyzer extends IPSModuleStrict
             array_values(array_map(static fn(array $def): int => (int)$def['id'], $definitions)), $sources);
         $state['pairedBins'] = $newPairs;
         $state['pairedSamples'] = $newPairedSamples;
+        $state['wallboxNormalizationVersion'] = 2;
+        $state['wallboxInstallation'] = $wallboxEpoch;
         $state['temperatureBins'] = $newTemperature;
         $state['thermalIndicators'] = $newThermal;
         $state['bins'] = $newBins;
@@ -1619,6 +1685,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             'rangeStart' => $state['startTs'], 'processedUntil' => $end,
             'targetEnd' => $state['endTs'], 'chunks' => $state['chunks'],
             'samples' => $state['samples'], 'skipped' => $state['skipped'],
+            'wallboxNormalization' => ['installation' => $wallboxEpoch, 'counts' => $newPairedSamples],
             'sourceSamples' => $state['sourceSamples'],
             'overlapsDiscarded' => $state['overlapsDiscarded'],
             'additionalSourceSamples' => $state['additionalSourceSamples'],
@@ -1649,7 +1716,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $summary = [
             'status' => $report['status'], 'processedUntil' => $end,
             'targetEnd' => $state['endTs'], 'samples' => $state['samples'],
-            'chunks' => $state['chunks'],
+            'chunks' => $state['chunks'], 'wallboxNormalization' => ['installation' => $wallboxEpoch, 'counts' => $newPairedSamples],
             'sourceSamples' => $state['sourceSamples'],
             'overlapsDiscarded' => $state['overlapsDiscarded'],
             'additionalSourceSamples' => $state['additionalSourceSamples'],
@@ -1685,6 +1752,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             'chunks'=>$state['chunks'] ?? 0,
             'samples'=>$state['samples'] ?? [], 'skipped'=>$state['skipped'] ?? [],
             'quality'=>$state['quality'] ?? [],
+            'wallboxNormalization'=>['installation'=>$state['wallboxInstallation'] ?? null, 'counts'=>$state['pairedSamples'] ?? []],
             'bins'=>$bins,
             'note'=>'Aus dem persistenten Analyse-Zwischenstand rekonstruiert (kein Archivzugriff).'
         ];

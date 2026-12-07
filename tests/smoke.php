@@ -31,6 +31,9 @@ class IPSModuleStrict {
     protected function RegisterAttributeString(string $ident, string $default): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ??= $default;}
     protected function ReadAttributeString(string $ident): string {return (string)($GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ?? '');}
     protected function WriteAttributeString(string $ident, string $value): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] = $value;}
+    protected function RegisterAttributeInteger(string $ident, int $default): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ??= $default;}
+    protected function ReadAttributeInteger(string $ident): int {return (int)($GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ?? 0);}
+    protected function WriteAttributeInteger(string $ident, int $value): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] = $value;}
     protected function GetValue(string $ident): mixed {return $GLOBALS['__sem_var_store'][$this->InstanceID][$ident] ?? '';}
 }
 $GLOBALS['mockValues']=[101=>json_encode(['slots'=>[]]),102=>true,103=>1200.0,104=>60.0,105=>300.0,106=>70.0,107=>100.0];

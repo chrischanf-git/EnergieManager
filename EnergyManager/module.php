@@ -3,11 +3,12 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.3.2 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.3.5 for IP-Symcon 9.1.
  * Read-only planning module. Dashboard actions affect only module settings and analysis.
  */
 require_once __DIR__ . '/../libs/VisualDashboard.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
+require_once __DIR__ . '/../libs/ForecastQuality.php';
 
 class EnergyManager extends IPSModuleStrict
 {
@@ -21,6 +22,15 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyInteger('AnalyzerMinSamples', 6);
         $this->RegisterPropertyInteger('AnalyzerMaxAgeDays', 45);
         $this->RegisterPropertyInteger('AnalyzerBlendPercent', 65);
+        // 0.3.5: bounded, restart-safe forecast verification. Archive is only read
+        // on a scheduled evaluation, never by SmartCharge or the tile refresh.
+        $this->RegisterPropertyBoolean('QualityTrackingEnabled', true);
+        $this->RegisterPropertyInteger('QualityRetentionDays', 21);
+        $this->RegisterPropertyInteger('QualityArchiveDelayMinutes', 20);
+        foreach (SEMForecastQuality::LEADS as $lead) {
+            $this->RegisterAttributeString('QualityHistory' . $lead . 'h', '');
+        }
+        $this->RegisterAttributeInteger('QualityLastEvaluationAt', 0);
         $this->RegisterPropertyInteger('PVForecastVariable', 0);
         $this->RegisterPropertyInteger('PvCurrentVariable', 0);
         $this->RegisterPropertyFloat('PvCurrentScale', 1.0);
@@ -101,6 +111,7 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterVariableString('ForecastDiagnostic', 'Prognosediagnose (JSON)', '', 20);
         $this->RegisterVariableString('ForecastSnapshot', 'Stundenprognose (JSON)', '', 30);
         $this->RegisterVariableString('CurrentPowerSnapshot', 'Aktuelle Haus-, Netz- und Geräteleistungen (JSON)', '', 40);
+        $this->RegisterVariableString('ForecastQualityReport', 'Prognosequalität (JSON, archivierte Istwerte)', '', 50);
     }
 
     public function ApplyChanges(): void
@@ -117,7 +128,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.2 – Auswertung und Empfehlungen, KEINE Steuerung. Bitte nur passende Messwerte zuordnen. Auswahl speichern (Übernehmen) und anschließend Prognose neu berechnen.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.5 – Auswertung, Prognosevergleich und Empfehlungen, KEINE Steuerung.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -228,10 +239,11 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'Label', 'caption' => 'Die EnergyAnalyzer-Instanz bereitet historische Stundenprofile vor. Nur lesen, KEIN direktes Durchsuchen der mehrjaehrigen Archive bei der Prognose. Das Modell wird nur genutzt, wenn es mindestens 90 Tage umfasst, hoechstens X Tage alt ist und genuegend Vergleichsstunden vorhanden sind. Bei unzureichenden Daten bleibt automatisch das bisherige Kurzzeitmodell aktiv.'],
                 ['type' => 'SelectInstance', 'name' => 'EnergyAnalyzerInstance', 'caption' => 'Instanz Symcon EnergyAnalyzer (gleiche GitHub-Modulbibliothek)'],
                 ['type' => 'CheckBox', 'name' => 'UseAnalyzerForecast', 'caption' => 'Gelerntes Modell in Stundenprognose einbeziehen (erst nach Prüfung aktivieren)'],
-                ['type' => 'NumberSpinner', 'name' => 'AnalyzerMinSamples', 'caption' => 'Mindestens historische Vergleichsstunden je Monats-/Tageszeitprofil', 'minimum' => 3, 'maximum' => 100],
+                ['type' => 'NumberSpinner', 'name' => 'AnalyzerMinSamples', 'caption' => 'Mindestens passende Archivstunden je Kalenderprofil (bei Bedarf sichere Verbreiterung)', 'minimum' => 3, 'maximum' => 100],
                 ['type' => 'NumberSpinner', 'name' => 'AnalyzerMaxAgeDays', 'caption' => 'Maximales Alter der bis zuletzt analysierten Archivdaten (Tage)', 'minimum' => 1, 'maximum' => 180],
                 ['type' => 'NumberSpinner', 'name' => 'AnalyzerBlendPercent', 'caption' => 'Gewichtung Lernmodell gegenüber Kurzzeitprofil (%)', 'minimum' => 0, 'maximum' => 100],
                 ['type' => 'Label', 'caption' => 'HAUSMODUS 1: Aus historischem Gesamt-Hausprofil. HAUSMODUS 2 (Haus inklusive Wallbox): EnergyAnalyzer muss die WALLBOX-Leistung ebenfalls archiviert haben. Für das Lernmodell wird pro historische Stunde dieselbe Wallboxleistung von der Hausleistung abgezogen; andernfalls bleibt die bisherige Prognose bestehen. Waschmaschine/Trockner sind im Hausprofil enthalten und werden NICHT nochmals addiert.'],
+                ['type' => 'Label', 'caption' => 'V0.3.5: Bei zu wenigen gleichartigen Monatsstunden kann ein breiteres Kalenderprofil aus ausschließlich gemeinsamen Haus-/Wallbox-Stunden genutzt werden. Das Modell wird dann besonders vorsichtig gewichtet. In der Diagnose stehen gepaarte Archivstunden und verwendete Profile.'],
                 ['type' => 'Label', 'caption' => 'Wetterkorrektur nur bei verlässlicher Prognose für die jeweilige Stunde. Temperaturwerte der Wärmepumpe sind aktuell Diagnose und dienen später dem genaueren WP-Modell; pauschal 2000 W auf die Hauslast aufschlagen ist falsch.'],
             ]],
             ['type' => 'ExpansionPanel', 'caption' => '8. Prognose, Sicherheit und SmartCharge', 'items' => [
@@ -242,12 +254,22 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'ValidationTextBox', 'name' => 'AllowedConsumers', 'caption' => 'Erlaubte Verbraucher-IDs, z. B. smartcharge-main']
             ]]
         ];
+        $elements[] = ['type' => 'ExpansionPanel', 'caption' => '8. Prognosequalität: Vorhersage gegen Archiv (NEU 0.3.5)', 'items' => [
+            ['type' => 'Label', 'caption' => 'Stundenprognosen werden vor Stundenbeginn dauerhaft gespeichert und nach Stundenende mit dem Archiv verglichen. 1h, 6h und 24h Vorlauf; keine Rückrechnung mit später bekannten Messwerten. Bis die ersten Stunden abgelaufen sind, bleibt die Auswertung leer.'],
+            ['type' => 'CheckBox', 'name' => 'QualityTrackingEnabled', 'caption' => 'Prognosequalität mitschreiben und abgeschlossene Stunden bewerten'],
+            ['type' => 'NumberSpinner', 'name' => 'QualityRetentionDays', 'caption' => 'Historie behalten (Tage, 3 bis 60)', 'minimum' => 3, 'maximum' => 60],
+            ['type' => 'NumberSpinner', 'name' => 'QualityArchiveDelayMinutes', 'caption' => 'Archiv nach Stundenende reifen lassen (Minuten, 5 bis 120)', 'minimum' => 5, 'maximum' => 120],
+            ['type' => 'Label', 'caption' => 'PV-Istvergleich benötigt eine archivierte PV-Istleistungsvariable (optional bei dir ID 26684). Haus-Istvergleich bei Modus MIT Wallbox nur, wenn die tatsächliche Wallbox-Leistung ebenfalls passend archiviert ist. Fehlen Werte, wird keine fiktive Null angenommen. Die Prüfung verändert weder Archiv noch Wallbox.'],
+            ['type' => 'Label', 'caption' => 'Unter Werkzeuge: Qualität anzeigen, Stunden jetzt vergleichen und NUR diese Qualitäts-Historie bewusst zurücksetzen. Der historische EnergyAnalyzer-Lernfortschritt bleibt dabei erhalten.']
+        ]];
         $actions = [
             ['type' => 'Button', 'caption' => 'Quellenvorschläge anzeigen (ohne Änderungen)', 'onClick' => 'echo SEM_Discover($id);'],
             ['type' => 'Button', 'caption' => 'Gefundene Standardquellen JETZT übernehmen (Bestätigung)', 'onClick' => 'echo SEM_AdoptSuggestions($id);'],
             ['type' => 'Button', 'caption' => 'Prognose jetzt neu berechnen', 'onClick' => 'echo SEM_Recalculate($id);'],
             ['type' => 'Button', 'caption' => 'Diagnose anzeigen', 'onClick' => 'echo SEM_GetDiagnostics($id);'],
             ['type' => 'Button', 'caption' => 'Lernmodell-Status anzeigen', 'onClick' => 'echo SEM_GetAnalyzerStatus($id);'],
+            ['type' => 'Button', 'caption' => 'Prognosequalität anzeigen (ohne neue Archivabfrage)', 'onClick' => 'echo SEM_GetForecastQualityReport($id);'],
+            ['type' => 'Button', 'caption' => 'Abgeschlossene Stunden jetzt vergleichen', 'onClick' => 'echo SEM_EvaluateForecastQuality($id);'],
             ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEM_GetDashboardTransportDiagnostics($id);']
         ];
         return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -294,6 +316,7 @@ class EnergyManager extends IPSModuleStrict
         ];
         return ['analyzer'=>$diag['analyzer'] ?? ['status'=>'not_checked'],
             'diagnostic'=>$diag, 'snapshot'=>$forecast, 'current'=>$live,
+            'quality'=>$this->readQualityReportCached(),
             'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
     }
 
@@ -338,6 +361,11 @@ class EnergyManager extends IPSModuleStrict
                 'recalculate' => json_decode($this->Recalculate(), true, 512, JSON_THROW_ON_ERROR),
                 'diagnostics' => json_decode($this->GetDiagnostics(), true, 512, JSON_THROW_ON_ERROR),
                 'analyzerStatus' => json_decode($this->GetAnalyzerStatus(), true, 512, JSON_THROW_ON_ERROR),
+                'qualityReport' => json_decode($this->GetForecastQualityReport(), true, 512, JSON_THROW_ON_ERROR),
+                'evaluateQuality' => json_decode($this->EvaluateForecastQuality(), true, 512, JSON_THROW_ON_ERROR),
+                'resetQuality' => ($request['confirmed'] ?? false) === true
+                    ? json_decode($this->ResetForecastQuality(), true, 512, JSON_THROW_ON_ERROR)
+                    : throw new InvalidArgumentException('Qualitätshistorie zurücksetzen muss bestätigt werden'),
                 default => throw new InvalidArgumentException('Nicht zugelassener Befehl: ' . $action)
             };
 
@@ -480,6 +508,12 @@ class EnergyManager extends IPSModuleStrict
             $info['status']='fallback'; $info['rejectionReason']='analyzer_schema_unknown';
             return [null, $info];
         }
+        if (($model['status'] ?? '') === 'migration_required') {
+            $info['status'] = 'fallback';
+            $info['rejectionReason'] = 'analyzer_rebuild_required_wallbox_installation';
+            $info['note'] = $model['note'] ?? null;
+            return [null, $info];
+        }
         $scope = match ($this->ReadPropertyInteger('HouseMeasurementMode')) {
             1 => 'houseTotal', 2 => 'houseWithoutWallbox', default => null
         };
@@ -488,10 +522,22 @@ class EnergyManager extends IPSModuleStrict
         $start = (int)($model['analysisStart'] ?? 0);
         $info['modelAgeDays']=$processedUntil>0?round(($now-$processedUntil)/86400,1):null;
         $info['trainedHouseHours']=(int)($model['houseSamples'] ?? 0);
-        $info['pairedWallboxHours']=(int)($model['scopes']['houseWithoutWallbox']['pairedHours'] ?? 0);
+        $cleanScope = $model['scopes']['houseWithoutWallbox'] ?? [];
+        $info['normalizedHouseHours']=(int)($cleanScope['pairedHours'] ?? 0);
+        $info['preWallboxHours']=(int)($cleanScope['preInstallationHours'] ?? 0);
+        $info['pairedWallboxHours']=(int)($cleanScope['measuredWallboxHours'] ?? $cleanScope['pairedHours'] ?? 0);
+        $info['missingWallboxHoursAfterInstallation']=(int)($cleanScope['missingAfterInstallationHours'] ?? 0);
+        $info['wallboxInstallation'] = $cleanScope['installation'] ?? null;
+        $info['normalizedCoveragePercent'] = $info['trainedHouseHours'] > 0
+            ? round(100.0*$info['normalizedHouseHours'] / $info['trainedHouseHours'], 1) : 0.0;
+        $info['pairedCoverageOfTotalPercent'] = $info['trainedHouseHours'] > 0
+            ? round(100.0*$info['pairedWallboxHours'] / $info['trainedHouseHours'], 1) : 0.0;
+        $info['pairedCoverageLimited'] = $scope === 'houseWithoutWallbox'
+            && $info['normalizedHouseHours'] < 24*30; // <30 days of actual paired samples
+        $info['fallbackProfilesUsed'] = [];
         // Report ALL known blockers, even if the primary rejection is stale history.
         $info['wallboxHistoryMissing'] = $scope === 'houseWithoutWallbox'
-            && $info['pairedWallboxHours'] === 0;
+            && $info['normalizedHouseHours'] === 0;
         $info['wallboxCurrentVariableId'] = $this->ReadPropertyInteger('WallboxPowerVariable');
         $wallboxSourceIds = $model['sourceIds']['WallboxPower'] ?? [];
         $info['wallboxArchiveSourceIds'] = is_array($wallboxSourceIds)
@@ -559,7 +605,7 @@ class EnergyManager extends IPSModuleStrict
     {
         $started = time();
         try {
-            [$snapshot, $diag] = $this->buildForecast($started);
+            [$snapshot, $diag, $qualityBaseline] = $this->buildForecast($started);
             $payload = $this->json($snapshot);
             $this->SetBuffer('Snapshot', $payload);
             $this->SetBuffer('Diagnostics', $this->json($diag));
@@ -575,6 +621,17 @@ class EnergyManager extends IPSModuleStrict
             ]));
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastStatus', (string) $snapshot['status']);
+            // Quality data is supplementary: failure must NEVER invalidate the
+            // forecast used by SmartCharge. A warning remains available in the UI.
+            if ($this->ReadPropertyBoolean('QualityTrackingEnabled')) {
+                try { $this->updateForecastQuality($snapshot, $qualityBaseline, $started, false); }
+                catch (Throwable $qualityError) {
+                    $this->SetBuffer('QualityLastError', $qualityError->getMessage());
+                    if (method_exists($this, 'SendDebug')) {
+                        $this->SendDebug('Prognosequalitaet', $qualityError->getMessage(), 0);
+                    }
+                }
+            }
             $this->pushDashboardState();
             return $this->json(['status' => $snapshot['status'], 'slots' => count($snapshot['slots']), 'issues' => $snapshot['issues']]);
         } catch (Throwable $e) {
@@ -589,6 +646,264 @@ class EnergyManager extends IPSModuleStrict
             $this->pushDashboardState();
             return $this->json($diag);
         }
+    }
+
+    /** Cached overview; never reads the archive or performs scoring. */
+    private function readQualityReportCached(): array
+    {
+        $raw = $this->GetBuffer('QualityReport');
+        $report = json_decode($raw, true);
+        if (is_array($report)) {
+            $error = $this->GetBuffer('QualityLastError');
+            if ($error !== '') { $report['lastError'] = $error; }
+            else { unset($report['lastError']); }
+            if (!$this->ReadPropertyBoolean('QualityTrackingEnabled')) {
+                $report['status'] = 'disabled';
+            }
+            return $report;
+        }
+        try {
+            $report = $this->qualityReportFromState();
+            // Cache restored persistent attributes after a Symcon restart.
+            // A 15-second UI refresh must not re-decompress the entire history.
+            $this->SetBuffer('QualityReport', $this->json($report));
+            return $report;
+        } catch (Throwable $e) {
+            return ['status'=>'error','message'=>$e->getMessage()];
+        }
+    }
+
+    public function GetForecastQualityReport(): string
+    {
+        return $this->json($this->readQualityReportCached());
+    }
+
+    public function EvaluateForecastQuality(): string
+    {
+        if (!$this->ReadPropertyBoolean('QualityTrackingEnabled')) {
+            return $this->json(['status'=>'disabled', 'note'=>'Prognosequalitaet ist deaktiviert.']);
+        }
+        try {
+            $report = $this->updateForecastQuality(null, [], time(), true);
+            $this->pushDashboardState();
+            return $this->json($report);
+        } catch (Throwable $e) {
+            $this->SetBuffer('QualityLastError', $e->getMessage());
+            return $this->json(['status'=>'error', 'message'=>$e->getMessage()]);
+        }
+    }
+
+    /** Explicit reset of ONLY the score history, never Analyzer history or archive. */
+    public function ResetForecastQuality(): string
+    {
+        foreach (SEMForecastQuality::LEADS as $lead) {
+            $this->WriteAttributeString('QualityHistory' . $lead . 'h', '');
+        }
+        $this->WriteAttributeInteger('QualityLastEvaluationAt', 0);
+        $this->SetBuffer('QualityLastError', '');
+        $this->SetBuffer('QualityReport', '');
+        $this->SetValue('ForecastQualityReport', $this->json($this->readQualityReportCached()));
+        $this->pushDashboardState();
+        return $this->json(['status'=>'ok', 'note'=>'Nur Prognose-Vergleichshistorie geleert. Archiv und EnergyAnalyzer unverändert.']);
+    }
+
+    private function qualitySignature(): string
+    {
+        return hash('sha256', $this->json([
+            'mode' => $this->ReadPropertyInteger('HouseMeasurementMode'),
+            'house' => $this->ReadPropertyInteger('HousePowerVariable'),
+            'houseScale' => $this->ReadPropertyFloat('HousePowerScale'),
+            'wallbox' => $this->ReadPropertyInteger('WallboxPowerVariable'),
+            'pvActual' => $this->ReadPropertyInteger('PvCurrentVariable'),
+            'pvScale' => $this->ReadPropertyFloat('PvCurrentScale')
+        ]));
+    }
+
+    private function loadQualityLead(int $lead, string $signature): array
+    {
+        $raw = $this->ReadAttributeString('QualityHistory' . $lead . 'h');
+        if ($raw === '') { return SEMForecastQuality::emptyState($lead, $signature); }
+        $parts = explode('|', $raw, 3);
+        if (count($parts) !== 3 || $parts[0] !== 'G1') {
+            throw new RuntimeException('Prognosequalitaet: Unbekanntes Speicherformat fuer ' . $lead . 'h');
+        }
+        $zipped = base64_decode($parts[2], true);
+        if ($zipped === false || hash('sha256', $zipped) !== $parts[1]) {
+            throw new RuntimeException('Prognosequalitaet: Pruefsumme ungueltig (' . $lead . 'h)');
+        }
+        $json = gzdecode($zipped);
+        if ($json === false) { throw new RuntimeException('Prognosequalitaet: Dekomprimierung fehlgeschlagen'); }
+        $state = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($state) || ($state['schemaVersion'] ?? null) !== 1 ||
+            (int)($state['leadHours'] ?? 0) !== $lead || !is_array($state['pending'] ?? null)
+            || !is_array($state['results'] ?? null)) {
+            throw new RuntimeException('Prognosequalitaet: Datenstruktur ungueltig (' . $lead . 'h)');
+        }
+        // Measurement-point changes invalidate old comparisons. Older history
+        // is not silently compared against a different physical variable.
+        if (($state['sourceSignature'] ?? '') !== $signature) {
+            return SEMForecastQuality::emptyState($lead, $signature);
+        }
+        return $state;
+    }
+
+    private function saveQualityLead(int $lead, array $state): void
+    {
+        $json = $this->json($state);
+        $zip = gzencode($json, 6);
+        if ($zip === false) { throw new RuntimeException('Prognosequalitaet: Komprimierung fehlgeschlagen'); }
+        $wire = 'G1|' . hash('sha256', $zip) . '|' . base64_encode($zip);
+        if (strlen($wire) > 160000) {
+            throw new RuntimeException('Prognosequalitaet: Dauerhafter Status trotz Begrenzung zu gross');
+        }
+        $name = 'QualityHistory' . $lead . 'h';
+        $this->WriteAttributeString($name, $wire);
+        if ($this->ReadAttributeString($name) !== $wire) {
+            throw new RuntimeException('Prognosequalitaet: Attribut konnte nicht korrekt gespeichert werden');
+        }
+    }
+
+    private function qualityReportFromState(): array
+    {
+        $now = time();
+        $signature = $this->qualitySignature();
+        $states = [];
+        foreach (SEMForecastQuality::LEADS as $lead) {
+            $states[$lead] = $this->loadQualityLead($lead, $signature);
+        }
+        $report = SEMForecastQuality::report($states, $now, $this->ReadPropertyInteger('QualityRetentionDays'));
+        if (!$this->ReadPropertyBoolean('QualityTrackingEnabled')) { $report['status'] = 'disabled'; }
+        $lastError = $this->GetBuffer('QualityLastError');
+        if ($lastError !== '') { $report['lastError'] = $lastError; }
+        $report['lastEvaluationAt'] = $this->ReadAttributeInteger('QualityLastEvaluationAt');
+        $report['houseMode'] = $this->ReadPropertyInteger('HouseMeasurementMode');
+        $report['measuredHouseScope'] = $report['houseMode'] === 2 ? 'houseWithoutWallbox' :
+            ($report['houseMode'] === 1 ? 'houseTotal' : 'unconfirmed');
+        $report['pvActualSourceId'] = $this->ReadPropertyInteger('PvCurrentVariable');
+        $report['wallboxActualSourceId'] = $this->ReadPropertyInteger('WallboxPowerVariable');
+        return $report;
+    }
+
+    /**
+     * Per-hour archives are queried in bounded batches only after hours end.
+     * Called on scheduled recalculation or explicit user action; never from
+     * GetForecast(), an auto-refresh, or the EnergyAnalyzer background scan.
+     */
+    private function updateForecastQuality(?array $snapshot, array $baselines, int $now, bool $force): array
+    {
+        $lockName = 'SEM_Quality_' . $this->InstanceID;
+        $locked = false;
+        if (function_exists('IPS_SemaphoreEnter')) {
+            if (!IPS_SemaphoreEnter($lockName, 200)) {
+                throw new RuntimeException('Prognosequalitaet wird bereits aktualisiert');
+            }
+            $locked = true;
+        }
+        try {
+            $signature = $this->qualitySignature();
+            $days = max(3, min(60, $this->ReadPropertyInteger('QualityRetentionDays')));
+            $lag = max(5, min(120, $this->ReadPropertyInteger('QualityArchiveDelayMinutes'))) * 60;
+            $states = [];
+            foreach (SEMForecastQuality::LEADS as $lead) {
+                $states[$lead] = $this->loadQualityLead($lead, $signature);
+                if ($snapshot !== null) {
+                    $states[$lead] = SEMForecastQuality::capture($states[$lead], $snapshot, $baselines, $now, $days);
+                }
+            }
+            $last = $this->ReadAttributeInteger('QualityLastEvaluationAt');
+            if ($force || $now - $last >= 1800) {
+                $due = [];
+                foreach ($states as $state) {
+                    foreach (SEMForecastQuality::dueHours($state, $now, $lag, 30) as $ts) {
+                        $due[$ts] = $ts;
+                    }
+                }
+                ksort($due, SORT_NUMERIC);
+                // At most one 24-hour calendar-sized archive window each run;
+                // otherwise sparse old pending hours could trigger a years-long
+                // raw aggregate query for only a few targets.
+                $due = array_values($due);
+                if ($due !== []) {
+                    $firstDue = $due[0];
+                    $due = array_values(array_filter($due, static fn(int $ts): bool =>
+                        $ts < $firstDue + 24 * 3600));
+                }
+                $due = array_slice($due, 0, 24);
+                if ($due !== []) {
+                    $actual = $this->readQualityArchiveHours($due);
+                    $attempted = array_fill_keys($due, true);
+                    foreach (SEMForecastQuality::LEADS as $lead) {
+                        $states[$lead] = SEMForecastQuality::evaluate(
+                            $states[$lead], $actual, $now, $lag, $days, $attempted);
+                    }
+                }
+                $this->WriteAttributeInteger('QualityLastEvaluationAt', $now);
+            }
+            foreach (SEMForecastQuality::LEADS as $lead) {
+                $this->saveQualityLead($lead, $states[$lead]);
+            }
+            $report = SEMForecastQuality::report($states, $now, $days);
+            $report['lastEvaluationAt'] = $this->ReadAttributeInteger('QualityLastEvaluationAt');
+            $report['houseMode'] = $this->ReadPropertyInteger('HouseMeasurementMode');
+            $report['measuredHouseScope'] = $report['houseMode'] === 2 ? 'houseWithoutWallbox' :
+                ($report['houseMode'] === 1 ? 'houseTotal' : 'unconfirmed');
+            $report['pvActualSourceId'] = $this->ReadPropertyInteger('PvCurrentVariable');
+            $report['wallboxActualSourceId'] = $this->ReadPropertyInteger('WallboxPowerVariable');
+            $this->SetBuffer('QualityReport', $this->json($report));
+            $this->SetBuffer('QualityLastError', '');
+            $this->SetValue('ForecastQualityReport', $this->json($report));
+            return $report;
+        } finally {
+            if ($locked) { IPS_SemaphoreLeave($lockName); }
+        }
+    }
+
+    private function readQualityArchiveHours(array $hours): array
+    {
+        if ($hours === [] || !function_exists('AC_GetAggregatedValues')) { return []; }
+        $archive = $this->archiveId();
+        if ($archive <= 0) { return []; }
+        $from = min($hours);
+        $to = max($hours) + 3599;
+        // Explicit whitelist: only raw W standard variables. Missing archive
+        // series do not produce a fake zero or a success metric.
+        $defs = [
+            'houseW' => [$this->ReadPropertyInteger('HousePowerVariable'), $this->ReadPropertyFloat('HousePowerScale'), 60000.0],
+            'wallboxW' => [$this->ReadPropertyInteger('WallboxPowerVariable'), 1.0, 25000.0],
+            'pvW' => [$this->ReadPropertyInteger('PvCurrentVariable'), $this->ReadPropertyFloat('PvCurrentScale'), 60000.0]
+        ];
+        $wanted = array_fill_keys($hours, true);
+        $actuals = [];
+        foreach ($defs as $role => [$id, $scale, $maxW]) {
+            if (!$this->isVariable($id) || !is_finite($scale) || $scale <= 0) { continue; }
+            if (function_exists('AC_GetAggregationType')) {
+                try { if (AC_GetAggregationType($archive, $id) !== 0) { continue; } }
+                catch (Throwable $e) { continue; }
+            }
+            try {
+                $rows = AC_GetAggregatedValues($archive, $id, 0, $from, $to, 0);
+            } catch (Throwable $e) {
+                // Inactive or absent archive variables may fail individually.
+                // The other metrics can still be scored.
+                if (method_exists($this, 'SendDebug')) {
+                    $this->SendDebug('Prognosequalitaet Archiv', $role . ': ' . $e->getMessage(), 0);
+                }
+                continue;
+            }
+            if (!is_array($rows)) { continue; }
+            foreach ($rows as $record) {
+                $ts = (int)($record['TimeStamp'] ?? 0);
+                if (!isset($wanted[$ts]) || !isset($record['Avg']) || !is_numeric($record['Avg'])) { continue; }
+                $avg = (float)$record['Avg'] * $scale;
+                $duration = (int)($record['Duration'] ?? 0);
+                $min = isset($record['Min']) && is_numeric($record['Min']) ? (float)$record['Min'] * $scale : $avg;
+                $max = isset($record['Max']) && is_numeric($record['Max']) ? (float)$record['Max'] * $scale : $avg;
+                if ($duration < 1800 || !is_finite($avg) || !is_finite($min) || !is_finite($max) ||
+                    $avg < -0.5 || $avg > $maxW || $min < -0.5 || $max > $maxW) { continue; }
+                $actuals[$ts][$role] = max(0.0, $avg);
+            }
+        }
+        return $actuals;
     }
 
     private function buildForecast(int $now): array
@@ -713,6 +1028,7 @@ class EnergyManager extends IPSModuleStrict
 
         $horizonEnd = $now + max(1, min(24, $this->ReadPropertyInteger('ForecastHours'))) * 3600;
         $slots = [];
+        $qualityBaselines = [];
         $storageUnknownAfterGap = false;
         $initialPvGap = false;
         $usable = 0;
@@ -736,6 +1052,7 @@ class EnergyManager extends IPSModuleStrict
             $futureWeather = $this->lookupTemperature($weatherSlots, $start, $end);
             $temp = $futureWeather ?? (($start-$now) < 3600 ? $outsideNow : null);
             $house = $this->estimateHouse($history, $start, $houseCurrent, $temp, $outdoorHistory, $hotWaterNow, $hotWaterHistory, $flowHistory);
+            $baselineHouseW = $house['value'];
             // Deliberately no 24-hour extrapolation from the CURRENT outside temperature.
             // A learned model may apply a weather adjustment only with a real forecast
             // (or a recent measurement for the first, still-current hour).
@@ -752,6 +1069,17 @@ class EnergyManager extends IPSModuleStrict
                     $learnedValue = (float)$learned['value'];
                     if ($recent !== null && $recent > 0) {
                         $share = max(0.0, min(1.0, $this->ReadPropertyInteger('AnalyzerBlendPercent')/100.0));
+                        // Calendar fallbacks only use truly paired house-wallbox
+                        // samples, but they have much lower temporal specificity.
+                        // Keep the short-term estimate dominant until the
+                        // paired archive spans more relevant historical days.
+                        if (($learned['method'] ?? 'exact_month_daytype_hour') !== 'exact_month_daytype_hour') {
+                            $share = min($share, 0.30);
+                        }
+                        if ($analyzerInfo['modelScope'] === 'houseWithoutWallbox' &&
+                            ($analyzerInfo['pairedCoverageLimited'] ?? false)) {
+                            $share = min($share, 0.35);
+                        }
                         $mixed = (1.0-$share)*(float)$recent + $share*$learnedValue;
                         // The learned model may reduce the recent house load by <= 10%:
                         // underestimating it would overstate the PV budget for SmartCharge.
@@ -760,6 +1088,10 @@ class EnergyManager extends IPSModuleStrict
                     $house['value'] = round($mixed, 3);
                     $house['source'] = 'analyzer_blend';
                     $house['trainingSamples'] = $learned['samples'];
+                    $house['trainingMethod'] = $learned['method'] ?? 'exact_month_daytype_hour';
+                    $method = $house['trainingMethod'];
+                    $analyzerInfo['fallbackProfilesUsed'][$method] =
+                        ($analyzerInfo['fallbackProfilesUsed'][$method] ?? 0)+1;
                     $analyzerInfo['usedSlots']++;
                     if ($learned['weatherApplied']) { $analyzerInfo['weatherAdjustedSlots']++; }
                 } else {
@@ -767,6 +1099,9 @@ class EnergyManager extends IPSModuleStrict
                         ($analyzerInfo['slotFallbacks'][$learned['reason']] ?? 0)+1;
                 }
             }
+            $qualityBaselines[$start] = [
+                'baselineW' => $baselineHouseW, 'houseMode' => $houseMode
+            ];
             $sourceCounts[$house['source']] = ($sourceCounts[$house['source']] ?? 0)+1;
             if ($house['value'] === null) {
                 $intervalIssues[] = 'house_forecast_missing';
@@ -843,6 +1178,7 @@ class EnergyManager extends IPSModuleStrict
                 'pvW' => $pvW, 'houseW' => $houseW,
                 'houseForecastSource' => $house['source'],
                 'houseTrainingSamples' => $house['trainingSamples'] ?? null,
+                'houseTrainingMethod' => $house['trainingMethod'] ?? null,
                 'storageChargeW' => $valid ? round($storageW, 3) : null,
                 'storageNeedWh' => $storageConfigured ? $needAtStart : null,
                 'otherFlexibleW' => 0.0, 'safetyMarginW' => $safety,
@@ -873,6 +1209,9 @@ class EnergyManager extends IPSModuleStrict
             $analyzerInfo['status'] = $analyzerInfo['usedSlots'] > 0 ? 'active' : 'fallback';
             if ($analyzerInfo['usedSlots'] === 0) {
                 $analyzerInfo['rejectionReason'] = 'no_suitable_hour_in_learned_profile';
+                $analyzerInfo['hint'] = 'Nur ' . (string)($analyzerInfo['normalizedHouseHours'] ?? 0) .
+                    ' fuer die Hausprognose ohne Wallbox verwendbare Stunden; Kurzzeitprofil bleibt aktiv. ' .
+                    'Wallbox wurde nur VOR der Inbetriebnahme mit 0 W angesetzt; danach nur bei gemessener Leistung.';
             }
         }
         $analyzerInfo['forecastSources'] = $sourceCounts;
@@ -921,7 +1260,7 @@ class EnergyManager extends IPSModuleStrict
             'storagePowerW' => $this->numberValue($this->ReadPropertyInteger('BatteryPowerVariable')),
             'ecoflowTelemetry' => $ecoflowTelemetry
         ];
-        return [$snapshot, $diag];
+        return [$snapshot, $diag, $qualityBaselines];
     }
 
     /** Optional EcoFlow group telemetry, read-only. Missing/never-updated values are not interpreted as measurements. */
@@ -1114,16 +1453,29 @@ class EnergyManager extends IPSModuleStrict
 
     private function extractWeatherSlots(array $data): array
     {
+        // Separately generated temperature forecasts may be used for planning,
+        // but explicitly invalid/stale data is NOT treated as an actual outlook.
+        if (($data['valid'] ?? true) === false || ($data['valid_for_automation'] ?? true) === false) {
+            return [];
+        }
+        $until = $data['valid_until'] ?? $data['validUntil'] ?? null;
+        if ($until !== null && is_numeric($until) && (int)$until < time()) {
+            return [];
+        }
         $list = $this->findSlotList($data);
         $out = [];
+        $seen = [];
         foreach ($list as $entry) {
-            if (!is_array($entry)) { continue; }
+            if (!is_array($entry) || (array_key_exists('valid', $entry) && $entry['valid'] !== true)) { continue; }
             [$start, $end] = $this->slotTime($entry);
             $temperature = $this->firstNumber($entry, ['tempC', 'temperatureC', 'temperature', 't2m', 'temp', 'temp_c']);
-            if ($start > 0 && $end > $start && $temperature !== null) {
+            if ($start > 0 && $end > $start && $end - $start <= 7200 && $temperature !== null
+                && $temperature >= -55.0 && $temperature <= 65.0 && !isset($seen[$start])) {
                 $out[] = ['start' => $start, 'end' => $end, 'temp' => $temperature];
+                $seen[$start] = true;
             }
         }
+        usort($out, static fn(array $a, array $b): int => $a['start'] <=> $b['start']);
         return $out;
     }
 

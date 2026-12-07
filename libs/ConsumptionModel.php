@@ -31,7 +31,11 @@ final class SEMConsumptionModel
             'houseWithoutWallbox' => [
                 'calendar' => $withoutWallbox,
                 'temperatureBins' => self::temperatureBands($temperature['houseWithoutWallbox'] ?? []),
-                'pairedHours' => (int)($state['pairedSamples']['HouseNoWallbox'] ?? 0)
+                'pairedHours' => (int)($state['pairedSamples']['HouseNoWallbox'] ?? 0),
+                'preInstallationHours' => (int)($state['pairedSamples']['HouseBeforeWallbox'] ?? 0),
+                'measuredWallboxHours' => (int)($state['pairedSamples']['HouseWithMeasuredWallbox'] ?? 0),
+                'missingAfterInstallationHours' => (int)($state['pairedSamples']['HouseMissingWallboxAfterInstall'] ?? 0),
+                'installation' => $state['wallboxInstallation'] ?? null
             ]
         ];
         return [
@@ -57,7 +61,7 @@ final class SEMConsumptionModel
             'notes' => [
                 'Nur echte, nach Plausibilitaetspruefung aggregierte Stunden.',
                 'Keine doppelte Hauslast: Hausleistung enthaelt Waschmaschine und Trockner.',
-                'houseWithoutWallbox nur aus zeitgleichen Haus- und Wallbox-Leistungen.',
+                'houseWithoutWallbox: volle Stunden vor Einbau ohne Wallbox, danach nur zeitgleiche Haus- und Wallbox-Istleistung.',
                 'Kein Archivzugriff bei Abfrage durch den EnergyManager.'
             ]
         ];
@@ -111,8 +115,20 @@ final class SEMConsumptionModel
         $entry = $calendar[$key] ?? null;
         $n = (int)($entry['n'] ?? 0);
         $minimumSamples = max(3, min(100, $minimumSamples));
+        $method = 'exact_month_daytype_hour';
         if ($n < $minimumSamples || !is_numeric($entry['mean'] ?? null)) {
-            return $none('not_enough_calendar_samples');
+            // Some homes have several years of total-house readings but a much
+            // shorter archive of concurrent wallbox measurements. Do NOT fall
+            // back to houseTotal: it may include old vehicle charges. Instead
+            // pool only true, contemporaneously paired house-minus-wallbox
+            // bins; widen the calendar dimension in a documented order.
+            $candidate = self::broaderCalendar($calendar, $time, $minimumSamples);
+            if ($candidate === null) {
+                return $none('not_enough_calendar_samples');
+            }
+            $entry = $candidate['entry'];
+            $n = (int)$entry['n'];
+            $method = $candidate['method'];
         }
         $baseline = (float)$entry['mean'];
         if (!is_finite($baseline) || $baseline < 0 || $baseline > 30000) {
@@ -126,7 +142,8 @@ final class SEMConsumptionModel
         // outside temperature as if it were the entire 24h forecast.
         $climate = $model['outsideCalendar'][$key] ?? null;
         $bands = $model['scopes'][$scope]['temperatureBins'] ?? [];
-        if ($forecastOutsideC !== null && is_finite($forecastOutsideC)
+        if ($method === 'exact_month_daytype_hour'
+            && $forecastOutsideC !== null && is_finite($forecastOutsideC)
             && $forecastOutsideC >= -50 && $forecastOutsideC <= 60
             && is_numeric($climate['mean'] ?? null) && (int)($climate['n'] ?? 0) >= $minimumSamples) {
             $currentBand = self::bandKey($forecastOutsideC);
@@ -145,7 +162,42 @@ final class SEMConsumptionModel
         }
         return ['value'=>round(max(0.0, $value), 3), 'source'=>'analyzer_calendar',
             'samples'=>$n, 'weatherApplied'=>$applied,
-            'reason'=>$applied?'calendar_and_weather':'calendar_only'];
+            'method'=>$method, 'reason'=>$applied?'calendar_and_weather':$method];
+    }
+
+    /**
+     * Find a wider calendar group without ever using unpaired houseTotal data.
+     * Day type/week hour is preferable to treating a few samples from one
+     * calendar month as representative of an entire season.
+     * This is a conservative fallback, not proof of multi-year learning.
+     */
+    private static function broaderCalendar(array $calendar, int $timestamp, int $minimum): ?array
+    {
+        $month = (int)date('n', $timestamp);
+        $daytype = (int)date('N', $timestamp) >= 6 ? 'weekend' : 'weekday';
+        $hour = (int)date('G', $timestamp);
+        $season = [$month, ($month % 12) + 1, (($month + 10) % 12) + 1];
+        $groups = [
+            ['method' => 'adjacent_three_months', 'match' => static fn(int $m, string $d, int $h): bool => in_array($m, $season, true) && $d === $daytype && $h === $hour],
+            ['method' => 'all_months_same_daytype', 'match' => static fn(int $m, string $d, int $h): bool => $d === $daytype && $h === $hour],
+            ['method' => 'all_months_same_hour', 'match' => static fn(int $m, string $d, int $h): bool => $h === $hour],
+        ];
+        foreach ($groups as $g) {
+            $sum = 0.0; $n = 0;
+            foreach ($calendar as $key => $stat) {
+                if (!preg_match('/^(\d{2})\|(weekday|weekend)\|(\d{2})$/D', (string)$key, $matches)) { continue; }
+                if (!$g['match']((int)$matches[1], $matches[2], (int)$matches[3])) { continue; }
+                $count = (int)($stat['n'] ?? 0);
+                $mean = $stat['mean'] ?? null;
+                if ($count <= 0 || !is_numeric($mean) || !is_finite((float)$mean)) { continue; }
+                $n += $count;
+                $sum += (float)$mean * $count;
+            }
+            if ($n >= $minimum) {
+                return ['entry' => ['n' => $n, 'mean' => $sum / $n], 'method' => $g['method']];
+            }
+        }
+        return null;
     }
 
     private static function hourKey(int $timestamp): string

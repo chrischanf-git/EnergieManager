@@ -1,3 +1,23 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.6
+
+Neu: Bestaetigte Wallbox-Inbetriebnahme als historische Zeitgrenze. Auswertbare komplette Hausleistungsstunden vor dem ersten Wallbox-Archivwert (oder eingestelltem Datum) sind von Natur aus wallboxfrei; ab Einbau wird nur bei gemessener zeitgleicher Wallbox-Leistung korrigiert. Aktuelle Checkpoints werden NICHT automatisch geloescht; fuer das korrigierte Modell muss die alte statistische Analyse einmal manuell neu berechnet werden. Siehe `docs/v0.3.6-wallbox-installation.md`.
+
+Neu: Der optionale Wetter-Stundenexport wird auf globale/per-Stunde-Gueltigkeit und Zeitablauf geprueft. Der zugehoerige Auftrag an SymconPVWetter steht in `docs/PVWetter-Stundenexport-Auftrag.md`.
+
+---
+
+# EnergyManager / EnergyAnalyzer 0.3.5 – Lernprofil jetzt mit sicheren Kalender-Rückfällen + Prognosequalität
+
+**Behoben:** Ein vollständig analysiertes Archiv konnte trotz `trainedHouseHours=17308` und `pairedWallboxHours=335` zu `no_suitable_hour_in_learned_profile` führen. Der EnergyManager verwendet für Hausmessmodus **mit** Wallbox weiterhin **nur tatsächlich zeitgleich gemessene** Haus- und Wallbox-Stunden. Sind je exakt gleichem Monat / Tagestyp / Stunde weniger als die nötigen sechs Beispiele vorhanden, werden vorsichtig breitere Kalendergruppen aus genau diesen gepaarten Stunden geprüft. Weder unbereinigte Hausdaten noch eine erfundene Wallbox-Null werden übernommen. Grobe Modelle erhalten maximal 30 % Gewicht, der bisherige Schutz gegen zu niedrigen prognostizierten Hausverbrauch bleibt erhalten. Bestehende Analyzer-Daten und -Checkpoints müssen **nicht** zurückgesetzt werden.
+
+**Neu:** Im EnergyManager werden zukünftige Stundenprognosen für etwa 1 / 6 / 24 Stunden Vorlauf dauerhaft festgehalten und später mit den echten, archivierten stündlichen PV- und Hausleistungen verglichen. Ergebnisanzeige mit Prognose-/Istkurve, MAE, Bias und RMSE. Die Auswertung ist auf kleine Archivabfragen begrenzt, das Dashboard bleibt ressourcenschonend. Für den Hausvergleich im Modus „mit Wallbox“ sind **zeitgleiche** Wallbox-Archivstunden erforderlich; ohne Istwert gibt es keinen scheinbar guten Fehlerwert. Die Qualitätshistorie kann getrennt zurückgesetzt werden.
+
+**Bestehendes:** EnergyAnalyzer-A/B-Checkpoints (0.3.4), archivierte Fortschrittsvariablen, BYD/EcoFlow-Gruppe, Quellenauswahl, Dashboards und `SEM_GetForecast()` (Schema 1) bleiben unverändert. **Keine Aktorsteuerung.**
+
+**Einzelheiten/Tests:** [`docs/forecast-quality-v0.3.5.md`](docs/forecast-quality-v0.3.5.md).
+
+---
+
 # EnergyManager / EnergyAnalyzer 0.3.4 – Archivierter Fortschritt ohne Pufferlimit
 
 **Neu:** Die allgemeine Analyse speichert ihren Fortschritt als drei numerische Symcon-Variablen (Zeitstempel, Prozent und Anzahl Schritte). Auf Wunsch werden sie automatisch im Symcon-Archiv aufgezeichnet (Standard: aktiv). Die mehrjährigen **Lernprofile** liegen nun in getrennten, dauerhaft gespeicherten **A/B-Teilcheckpoints mit Prüfsummen** statt in einem zu großen Modul-Puffer. Nur die Fortschrittszahlen zu archivieren wäre zur Wiederaufnahme nicht ausreichend.
@@ -269,3 +289,13 @@ SEA_ResetAnalysis($analyzerInstanceID); // Aggregate zurücksetzen
 ```
 
 Symcon-9.1-Integrationstest steht aus. Die beigelegten `tests/` sind nur Offline-Mocktests und keine Garantie, dass fremde Modbus-Variablen oder Archive bereits richtig zugeordnet sind. SmartCharge weiterhin im Simulationsbetrieb lassen.
+
+## 0.3.6 – Haushaltsprofil vor Inbetriebnahme der Wallbox richtig lernen
+
+**Anlageninformation bestaetigt:** Wallbox und E-Auto sind erst seit Beginn der Wallbox-Variablenaufzeichnung vorhanden. Alle frueheren Hausleistungswerte enthaelten **keine Wallboxlast**. Die Archiv-Analyse behandelt ab 0.3.6 alle VOLLEN Stunden vor dem fruehesten dokumentierten Wallbox-Istwert als bereits bereinigte Hausleistung; danach werden nur zeitgleich gemessene Wallbox-Leistungen abgezogen. Fehlende Messwerte NACH der Installation werden keinesfalls als 0 W interpretiert.
+
+- EnergyAnalyzer-Einstellung `WallboxInstalledAt`: Leer = erste archivierte Wallbox-Leistung, optional echter Installationstermin (`YYYY-MM-DD HH:MM` lokal) bei Abweichung. Button „Wallbox-Installationsgrenze prüfen“.
+- Lernmodell-Status zeigt `preWallboxHours`, `pairedWallboxHours`, `normalizedHouseHours`, `normalizedCoveragePercent`, `missingWallboxHoursAfterInstallation`.
+- Die vorige vollständig verarbeitete Analyse aus 0.3.5 muss **einmal** bewusst zurückgesetzt und erneut erstellt werden, weil die bisherigen Statistikaggregate den Zeitraum vor Einbau nicht getrennt vorhalten. Das Originalarchiv bleibt unverändert. Kein automatischer Reset im Update.
+- `SEM_GetForecast()` JSON Schema 1, UI-Transport, Checkpoint A/B und SmartCharge-Anbindung bleiben kompatibel. Kein Schaltbetrieb.
+- Eine kopierfertige Anforderung an das parallel entwickelte Wettermodul steht in `docs/PVWetter-Stundenexport-Auftrag.md`.
