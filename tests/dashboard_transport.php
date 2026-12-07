@@ -25,6 +25,14 @@ class IPSModuleStrict
     protected function SendDebug(string $tag, string $message, int $format): void { $this->debugs[] = [$tag,$message]; }
     protected function UpdateVisualizationValue(mixed $value): bool { $this->messages[] = $value; return true; }
     public function configuration(): array { return $this->p; }
+
+    protected function RegisterVariableInteger(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterVariableFloat(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterAttributeString(string $ident, string $default): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ??= $default;}
+    protected function ReadAttributeString(string $ident): string {return (string)($GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ?? '');}
+    protected function WriteAttributeString(string $ident, string $value): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] = $value;}
+    protected function GetValue(string $ident): mixed {return $GLOBALS['__sem_var_store'][$this->InstanceID][$ident] ?? '';}
+    protected function GetIDForIdent(string $ident): int {return crc32($ident) % 45000 + 10000;}
 }
 function IPS_GetConfiguration(int $id): string { return json_encode($GLOBALS['active']->configuration(), JSON_THROW_ON_ERROR); }
 function IPS_HasChanges(int $id): bool { return false; }

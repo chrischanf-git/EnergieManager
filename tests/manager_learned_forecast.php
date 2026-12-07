@@ -17,6 +17,14 @@ class IPSModuleStrict {
     protected function GetBuffer(string $k):string{return $this->buffers[$k]??'';}
     protected function SetValue(string $k,mixed $v):void{$this->outputs[$k]=$v;}
     public function set(string $k,mixed $v):void{$this->p[$k]=$v;}
+
+    protected function RegisterVariableInteger(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterVariableFloat(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterAttributeString(string $ident, string $default): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ??= $default;}
+    protected function ReadAttributeString(string $ident): string {return (string)($GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ?? '');}
+    protected function WriteAttributeString(string $ident, string $value): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] = $value;}
+    protected function GetValue(string $ident): mixed {return $GLOBALS['__sem_var_store'][$this->InstanceID][$ident] ?? '';}
+    protected function GetIDForIdent(string $ident): int {return crc32($ident) % 45000 + 10000;}
 }
 $GLOBALS['values']=[101=>'',102=>true,103=>1400.0,104=>200.0];
 $GLOBALS['mockModel']=[];

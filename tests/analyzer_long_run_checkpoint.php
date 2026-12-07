@@ -33,6 +33,13 @@ class IPSModuleStrict {
     protected function GetValue(string $k):mixed{return $GLOBALS['persistent'][$this->InstanceID][$k]??'';}
     protected function SetValue(string $k,mixed $v):void{$GLOBALS['persistent'][$this->InstanceID][$k]=$v;}
     public function set(string $k,mixed $v):void{$this->p[$k]=$v;}
+
+    protected function RegisterVariableInteger(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterVariableFloat(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterAttributeString(string $ident, string $default): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ??= $default;}
+    protected function ReadAttributeString(string $ident): string {return (string)($GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ?? '');}
+    protected function WriteAttributeString(string $ident, string $value): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] = $value;}
+    protected function GetIDForIdent(string $ident): int {return crc32($ident) % 45000 + 10000;}
 }
 function IPS_GetInstanceListByModuleID(string $id):array{return [8000];}
 function IPS_InstanceExists(int $id):bool{return $id===8000;}
@@ -96,6 +103,8 @@ $model=json_decode($m->GetForecastModel(),true,512,JSON_THROW_ON_ERROR);
 assert($model['status']==='ready');
 assert($model['scopes']['houseWithoutWallbox']['pairedHours']>10000);
 // Corrupt legacy nonempty data must be reported, not silently reset.
+// Isolate legacy corruption test from the verified sharded checkpoint.
+unset($GLOBALS['__sem_attributes'][9500]);
 $GLOBALS['persistent'][9500]['ArchiveCheckpoint']='';
 $broken=configured();
 $ref=new ReflectionProperty(IPSModuleStrict::class,'buffers');

@@ -1,3 +1,15 @@
+# EnergyManager / EnergyAnalyzer 0.3.4 – Archivierter Fortschritt ohne Pufferlimit
+
+**Neu:** Die allgemeine Analyse speichert ihren Fortschritt als drei numerische Symcon-Variablen (Zeitstempel, Prozent und Anzahl Schritte). Auf Wunsch werden sie automatisch im Symcon-Archiv aufgezeichnet (Standard: aktiv). Die mehrjährigen **Lernprofile** liegen nun in getrennten, dauerhaft gespeicherten **A/B-Teilcheckpoints mit Prüfsummen** statt in einem zu großen Modul-Puffer. Nur die Fortschrittszahlen zu archivieren wäre zur Wiederaufnahme nicht ausreichend.
+
+**Update von v0.3.3 bei etwa 82 %:** Bestehende Instanzen **nicht zurücksetzen**. GitHub-Paket aktualisieren, unter EnergyAnalyzer / Werkzeuge zunächst **Archiv-Zwischenspeicher prüfen**, bei `status: ok` **einen** neuen Archivabschnitt starten. Der letzte intakte v0.3.3-Zwischenstand wird dabei automatisch in die neue Speicherung überführt. Nach dem Schritt sollte `storageMode=sharded_persistent_attributes` erscheinen und die Fortschrittsanzeige erhalten bleiben. Falls der Altzustand bereits beschädigt ist, meldet das Modul dies ausdrücklich; ein archivierter Prozentwert allein ersetzt keine Statistik.
+
+**Unverändert:** Grafische Oberflächen, historische Quellen-Zuordnung, `SEA_GetForecastModel()`, `SEM_GetForecast()` und alle bisherigen Einstellungen. Der EnergyManager steuert keine Geräte und verändert keine Original-Archivdaten.
+
+**Details und Tests:** [`docs/archive-progress-v0.3.4.md`](docs/archive-progress-v0.3.4.md).
+
+---
+
 # EnergyManager / EnergyAnalyzer 0.3.3 – Archivfortschritt dauerhaft sichern
 
 **Behoben:** Die historische Analyse kann bei grossen Lernprofilen nicht mehr wegen eines abgeschnittenen Modul-Puffers heimlich bei 0 % anfangen. Die grossen Profil- und Zustandsdaten werden komprimiert; der Fortschritt wird zusaetzlich in einem **versteckten, dauerhaft gespeicherten Checkpoint** gehalten. Nach einem Symcon-Neustart werden die Diagramme aus dem Checkpoint wiederhergestellt – ohne alte Archive erneut einzulesen.

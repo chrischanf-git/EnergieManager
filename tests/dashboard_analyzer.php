@@ -21,6 +21,14 @@ class IPSModuleStrict {
     protected function SetValue(string $n,mixed $v):void{$this->out[$n]=$v;}
     public function props():array{return $this->p;}
     public function set(string $n,mixed $v):void{$this->p[$n]=$v;}
+
+    protected function RegisterVariableInteger(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterVariableFloat(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterAttributeString(string $ident, string $default): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ??= $default;}
+    protected function ReadAttributeString(string $ident): string {return (string)($GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ?? '');}
+    protected function WriteAttributeString(string $ident, string $value): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] = $value;}
+    protected function GetValue(string $ident): mixed {return $GLOBALS['__sem_var_store'][$this->InstanceID][$ident] ?? '';}
+    protected function GetIDForIdent(string $ident): int {return crc32($ident) % 45000 + 10000;}
 }
 $GLOBALS['module']=null;
 function IPS_GetConfiguration(int $id):string{return json_encode($GLOBALS['module']->props(),JSON_THROW_ON_ERROR);}

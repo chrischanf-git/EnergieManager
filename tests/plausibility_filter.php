@@ -5,6 +5,7 @@ declare(strict_types=1);
 // Standalone Symcon mock: tests the filtered hourly analysis end to end.
 class IPSModuleStrict
 {
+    public int $InstanceID=9500;
     protected array $p = [], $buffers = [], $values = [];
     public function Create(): void {} public function ApplyChanges(): void {}
     protected function RegisterPropertyInteger(string $k, int $v): void { $this->p[$k] = $v; }
@@ -22,6 +23,14 @@ class IPSModuleStrict
     protected function GetBuffer(string $k): string { return $this->buffers[$k] ?? ''; }
     protected function SetBuffer(string $k, string $v): void { $this->buffers[$k] = $v; }
     public function set(string $k, mixed $v): void { $this->p[$k] = $v; }
+
+    protected function RegisterVariableInteger(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterVariableFloat(string $ident, string $label, mixed $profile = '', int $pos = 0): void {}
+    protected function RegisterAttributeString(string $ident, string $default): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ??= $default;}
+    protected function ReadAttributeString(string $ident): string {return (string)($GLOBALS['__sem_attributes'][$this->InstanceID][$ident] ?? '');}
+    protected function WriteAttributeString(string $ident, string $value): void {$GLOBALS['__sem_attributes'][$this->InstanceID][$ident] = $value;}
+    protected function GetValue(string $ident): mixed {return $GLOBALS['__sem_var_store'][$this->InstanceID][$ident] ?? '';}
+    protected function GetIDForIdent(string $ident): int {return crc32($ident) % 45000 + 10000;}
 }
 function IPS_GetInstanceListByModuleID(string $id): array { return [19104]; }
 function IPS_InstanceExists(int $id): bool { return $id === 19104; }

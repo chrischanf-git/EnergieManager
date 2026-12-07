@@ -3,13 +3,14 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.3.3 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.3.4 – plausible and robust multi-source archive analysis.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
 require_once __DIR__ . '/libs/Plausibility.php';
 require_once __DIR__ . '/libs/ApplianceCycles.php';
 require_once __DIR__ . '/libs/ArchiveStateCodec.php';
+require_once __DIR__ . '/libs/ArchiveShardState.php';
 require_once __DIR__ . '/../libs/VisualDashboard.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
 
@@ -44,6 +45,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterPropertyInteger('HistoryYears', 3);
         $this->RegisterPropertyInteger('ChunkDays', 14);
         $this->RegisterPropertyBoolean('AutoContinue', false);
+        $this->RegisterPropertyBoolean('ArchiveProgressLogging', true);
         $this->RegisterPropertyInteger('UpdateMinutes', 15);
         foreach (self::ROLES as $role => $_) {
             $this->RegisterPropertyInteger($role . 'Variable', 0);
@@ -77,7 +79,21 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterVariableString('ApplianceSummary', 'Gerätezyklen – Übersicht (JSON)', '', 40);
         // Unlike SetBuffer(), this is persisted by Symcon across service restarts.
         // Stores only a compressed statistical checkpoint, never raw archive rows.
-        $this->RegisterVariableString('ArchiveCheckpoint', 'Archiv-Analyse Zwischenstand (intern)', '', 95);
+        $this->RegisterVariableString('ArchiveCheckpoint', 'Archiv-Analyse Zwischenstand (intern, Altformat)', '', 95);
+        // Small, separately logged progress indicators. Never place the full
+        // multi-year statistics in the Archive Control variable history.
+        $this->RegisterVariableInteger('ArchiveProgressTs', 'Archiv – letzter abgeschlossener Zeitpunkt (Unix)', [], 81);
+        $this->RegisterVariableFloat('ArchiveProgressPercent', 'Archiv – Fortschritt in Prozent', [], 82);
+        $this->RegisterVariableInteger('ArchiveProgressChunks', 'Archiv – verarbeitete Abschnitte', [], 83);
+        // Persistent A/B banks: each measurement receives a separate small
+        // checkpoint component. The tiny manifest is committed last.
+        $this->RegisterAttributeString('AnalysisShardManifest', '');
+        $this->RegisterAttributeString('AnalysisShardManifestBackup', '');
+        foreach (['A', 'B'] as $bank) {
+            foreach (SEMArchiveShardState::names() as $part) {
+                $this->RegisterAttributeString('AnalysisShard' . $bank . '_' . $part, '');
+            }
+        }
     }
 
     public function ApplyChanges(): void
@@ -91,6 +107,9 @@ class EnergyAnalyzer extends IPSModuleStrict
             $this->SetVisualizationType(defined('INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN')
                 ? INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN : 1);
         }
+        if ($this->ReadPropertyBoolean('ArchiveProgressLogging')) {
+            $this->enableProgressArchiveLogging();
+        }
         $this->SetTimerInterval('ContinueAnalysis', $this->ReadPropertyBoolean('AutoContinue') ?
             max(5, min(120, $this->ReadPropertyInteger('UpdateMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueApplianceAnalysis', $this->ReadPropertyBoolean('AutoContinueAppliances') ?
@@ -100,11 +119,13 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.3: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.4: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
             ['type' => 'CheckBox', 'name' => 'AutoContinue', 'caption' => 'Archivabschnitte regelmäßig weiterverarbeiten (Standard AUS)'],
+            ['type' => 'CheckBox', 'name' => 'ArchiveProgressLogging', 'caption' => 'Fortschrittsvariablen im Symcon-Archiv aufzeichnen (kleine Zahlenwerte)'],
+            ['type' => 'Label', 'caption' => 'FORTSCHRITT: Die letzte bearbeitete Zeit, Prozent und Abschnittszahl werden als sichtbare Variablen geschrieben und bei Aktivierung archiviert. Die großen statistischen Lernmodelle liegen dagegen in kleinen, dauerhaft gespeicherten Modul-Attributen. Ein Prozentwert alleine kann die Statistik NICHT wiederherstellen. Alt-Zwischenstände werden beim nächsten Analyseschritt automatisch umgestellt – bitte NICHT zurücksetzen.'],
             ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Abstand zwischen zwei Analyseschritten (Minuten)', 'minimum' => 5, 'maximum' => 120],
             ['type' => 'Label', 'caption' => 'AKTUELLE / BEVORZUGTE VARIABLE: Die bisherigen Felder bleiben bestehen, sind aber NICHT die einzige Datenquelle. Für frühere IDs im Bereich Zusatzquellen unten weitere Archivvariablen zuordnen. Gleiche Messgröße wird niemals addiert.'],
         ];
@@ -180,7 +201,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $elements[] = ['type' => 'Label', 'caption' => 'ACHTUNG: Änderungen an Variablen, Skalierungen, Grenzwerten oder Zeiträumen erfordern „Analyse zurücksetzen“. Historische Daten bleiben unverändert. Archivkandidaten werden nur vorgeschlagen, nicht automatisch übernommen.'];
         $actions = [
             ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEA_GetDashboardTransportDiagnostics($id);'],
-            ['type' => 'Button', 'caption' => 'Archiv-Zwischenspeicher prüfen (Fortschritt / Komprimierung)', 'onClick' => 'echo SEA_GetArchiveStorageDiagnostics($id);'],
+            ['type' => 'Button', 'caption' => 'Archiv-Zwischenspeicher prüfen (Fortschritt / gesicherte Teilmodelle)', 'onClick' => 'echo SEA_GetArchiveStorageDiagnostics($id);'],
             ['type' => 'Button', 'caption' => 'Archivquellen prüfen (alle zugeordneten IDs)', 'onClick' => 'echo SEA_CheckSources($id);'],
             ['type' => 'Button', 'caption' => 'Archiv-Kandidaten für fehlende Quellen suchen', 'onClick' => 'echo SEA_FindArchiveCandidates($id);'],
             ['type' => 'Button', 'caption' => 'Alternative Archiv-IDs für ALLE Messgrößen finden', 'onClick' => 'echo SEA_FindArchiveAlternatives($id);'],
@@ -269,8 +290,12 @@ class EnergyAnalyzer extends IPSModuleStrict
         $ap = is_array($ap) ? $ap : [];
         $linked = json_decode($this->GetLinkedProfile(), true);
         $linked = is_array($linked) ? $linked : [];
-        try { $model = $this->readArchiveBuffer('ForecastModel') ?? []; }
-        catch (Throwable $e) { $model = ['status'=>'error','storageError'=>$e->getMessage()]; }
+        try {
+            $model = $this->readArchiveBuffer('ForecastModel') ?? [];
+            if ($model === [] && $state !== []) {
+                $model = SEMConsumptionModel::compile($state, time());
+            }
+        } catch (Throwable $e) { $model = ['status'=>'error','storageError'=>$e->getMessage()]; }
         $modelSummary = [
             'status'=>$model['status'] ?? 'not_started',
             'generatedAt'=>$model['generatedAt'] ?? null,
@@ -956,11 +981,38 @@ class EnergyAnalyzer extends IPSModuleStrict
 
     public function ResetAnalysis(): string
     {
+        $locked = false;
+        $lockName = 'SEM_Analyzer_' . $this->InstanceID;
+        if (function_exists('IPS_SemaphoreEnter')) {
+            if (!IPS_SemaphoreEnter($lockName, 100)) {
+                return $this->json(['status'=>'busy',
+                    'note'=>'Analyse laeuft noch; Zuruecksetzen erst nach Abschluss.']);
+            }
+            $locked = true;
+        }
+        try { return $this->resetAnalysisUnlocked(); }
+        finally { if ($locked) { IPS_SemaphoreLeave($lockName); } }
+    }
+
+    private function resetAnalysisUnlocked(): string
+    {
         // An intentional reset clears BOTH the volatile cache and the durable checkpoint.
         $this->SetBuffer('State', '');
         $this->SetBuffer('Profile', '');
         $this->SetBuffer('ForecastModel', '');
         $this->SetValue('ArchiveCheckpoint', '');
+        // Invalidate the manifest FIRST, so a partially cleared bank can never
+        // be mistaken for an active checkpoint. Only an explicit reset does this.
+        $this->WriteAttributeString('AnalysisShardManifest', '');
+        $this->WriteAttributeString('AnalysisShardManifestBackup', '');
+        foreach (['A', 'B'] as $bank) {
+            foreach (SEMArchiveShardState::names() as $part) {
+                $this->WriteAttributeString('AnalysisShard' . $bank . '_' . $part, '');
+            }
+        }
+        $this->SetValue('ArchiveProgressTs', 0);
+        $this->SetValue('ArchiveProgressPercent', 0.0);
+        $this->SetValue('ArchiveProgressChunks', 0);
         $this->SetValue('AnalysisStatus', 'zurückgesetzt');
         $this->SetValue('AnalysisSummary', '{}');
         return $this->json(['status'=>'reset', 'note'=>'Beim nächsten Analyseschritt beginnt ein neuer Durchlauf.']);
@@ -1263,6 +1315,22 @@ class EnergyAnalyzer extends IPSModuleStrict
 
     public function ProcessNext(): string
     {
+        $locked = false;
+        $lockName = 'SEM_Analyzer_' . $this->InstanceID;
+        if (function_exists('IPS_SemaphoreEnter')) {
+            if (!IPS_SemaphoreEnter($lockName, 100)) {
+                return $this->json(['status'=>'busy', 'note'=>'Ein anderer Analyseschritt wird noch verarbeitet.']);
+            }
+            $locked = true;
+        }
+        try { return $this->processNextUnlocked(); }
+        finally {
+            if ($locked) { IPS_SemaphoreLeave($lockName); }
+        }
+    }
+
+    private function processNextUnlocked(): string
+    {
         $archive = $this->archive();
         if ($archive <= 0) { return $this->failure('archive_missing'); }
         try { $groups = $this->configuredSources(); }
@@ -1530,7 +1598,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         $state['quality'] = $quality;
         $state['nextTs'] = $end;
         $state['chunks']++;
-        $forecastModel = SEMConsumptionModel::compile($state, time());
+        // Only final, bounded statistics are persisted; the full forecast model
+        // is rebuilt on demand from the stored role profiles.
 
         $profiles = [];
         foreach ($newBins as $role => $bins) {
@@ -1557,26 +1626,25 @@ class EnergyAnalyzer extends IPSModuleStrict
             'bins' => $profiles,
             'note' => 'Pro Messgroesse und Stunde eine Variable; unplausible Aggregate werden vor Profilbildung geprueft oder verworfen. Die Rohdaten bleiben unveraendert. Noch kein kausales Wetter-/Waermepumpenmodell.'
         ];
-        // Build and validate all three compact payloads BEFORE changing a cache or
-        // persistent checkpoint. A size/codec error cannot silently reset progress.
+        // An entire compressed model eventually outgrew the Symcon module buffer
+        // at ~82%. Write each statistical role to its own persistent attribute,
+        // with A/B banks and a checksum manifest committed LAST. The previously
+        // completed checkpoint remains valid if writing a new chunk fails.
         try {
-            $modelWire = SEMArchiveStateCodec::encode($forecastModel);
-            $profileWire = SEMArchiveStateCodec::encode($report);
-            $stateWire = SEMArchiveStateCodec::encode($state);
-            $this->SetBuffer('ForecastModel', $modelWire);
-            $this->SetBuffer('Profile', $profileWire);
-            // Checkpoint first: if Symcon restarts, the latest full chunk survives.
-            $this->SetValue('ArchiveCheckpoint', $stateWire);
-            $this->SetBuffer('State', $stateWire);
-            // Symcon can truncate oversize buffers. Never trust a write without
-            // testing it; the durable copy is then available for recovery.
-            if ($this->GetBuffer('State') !== $stateWire
-                || $this->GetBuffer('Profile') !== $profileWire
-                || $this->GetBuffer('ForecastModel') !== $modelWire) {
-                throw new RuntimeException('Symcon hat einen komprimierten Puffer nicht vollstaendig gespeichert.');
+            $this->persistAnalysisState($state);
+            // Avoid hidden growth of three redundant monolithic buffers.
+            $this->SetBuffer('State', '');
+            $this->SetBuffer('Profile', '');
+            $this->SetBuffer('ForecastModel', '');
+            // The old single-variable checkpoint is only cleared after the new
+            // durable copy has been re-read and verified.
+            if ((string)$this->GetValue('ArchiveCheckpoint') !== '') {
+                $this->SetValue('ArchiveCheckpoint', '');
             }
+            $this->writeProgress($state);
         } catch (Throwable $e) {
-            return $this->failure('archive_checkpoint_write_failed', ['message'=>$e->getMessage()]);
+            return $this->failure('archive_checkpoint_write_failed', ['message'=>$e->getMessage(),
+                'hint'=>'Letzter bestaetigter Abschnitt bleibt erhalten. Archiv-Fortschritt pruefen.']);
         }
         $summary = [
             'status' => $report['status'], 'processedUntil' => $end,
@@ -1629,19 +1697,142 @@ class EnergyAnalyzer extends IPSModuleStrict
     }
 
     /**
-     * Persistent checkpoint wins after a Symcon restart. Existing installations
-     * with only a legacy volatile 'State' are migrated on their next chunk.
-     * Critically, a malformed non-empty buffer is NEVER treated as no state.
+     * Small archived scalar values show progress and its history. The complete
+     * statistics always travel in the sharded A/B checkpoint, not in the archive.
+     */
+    private function enableProgressArchiveLogging(): void
+    {
+        $archive = $this->archive();
+        if ($archive <= 0 || !function_exists('AC_SetLoggingStatus')) { return; }
+        foreach (['ArchiveProgressTs', 'ArchiveProgressPercent', 'ArchiveProgressChunks'] as $ident) {
+            try {
+                $id = $this->GetIDForIdent($ident);
+                if ($id > 0 && !AC_GetLoggingStatus($archive, $id)) {
+                    AC_SetLoggingStatus($archive, $id, true);
+                }
+            } catch (Throwable $e) {
+                if (method_exists($this, 'SendDebug')) {
+                    $this->SendDebug('Archiv-Fortschritt Logging', $ident . ': ' . $e->getMessage(), 0);
+                }
+            }
+        }
+    }
+
+    private function writeProgress(array $state): void
+    {
+        $start = (int)$state['startTs'];
+        $end = (int)$state['endTs'];
+        $next = (int)$state['nextTs'];
+        $pct = $end > $start ? round(100.0 * max(0.0, min(1.0, ($next - $start) / ($end - $start))), 2) : 0.0;
+        $this->SetValue('ArchiveProgressTs', $next);
+        $this->SetValue('ArchiveProgressPercent', $pct);
+        $this->SetValue('ArchiveProgressChunks', (int)$state['chunks']);
+    }
+
+    /** Safely commit a complete checkpoint in independent persistent attributes. */
+    private function persistAnalysisState(array $state): void
+    {
+        $parts = SEMArchiveShardState::split($state);
+        $oldText = $this->ReadAttributeString('AnalysisShardManifest');
+        $old = $oldText !== '' ? json_decode($oldText, true) : null;
+        if ($oldText !== '' && !is_array($old)) {
+            throw new RuntimeException('Checkpoint-Manifest ungueltig; bisherige Daten werden nicht ueberschrieben.');
+        }
+        $lastBank = (string)($old['active']['bank'] ?? 'B');
+        $newBank = $lastBank === 'A' ? 'B' : 'A';
+        $hashes = [];
+        foreach ($parts as $name => $wire) {
+            $attribute = 'AnalysisShard' . $newBank . '_' . $name;
+            $this->WriteAttributeString($attribute, $wire);
+            if ($this->ReadAttributeString($attribute) !== $wire) {
+                throw new RuntimeException('Unvollstaendig gespeicherter Teilcheckpoint: ' . $name);
+            }
+            $hashes[$name] = hash('sha256', $wire);
+        }
+        $record = [
+            'bank'=>$newBank, 'hashes'=>$hashes,
+            'nextTs'=>(int)$state['nextTs'], 'chunks'=>(int)$state['chunks'],
+            'fingerprint'=>(string)$state['fingerprint']
+        ];
+        // On upgrades from 0.3.3 no old bank exists; its original checkpoint
+        // remains available until the first new manifest has been verified.
+        $manifest = ['version'=>1, 'active'=>$record,
+            'previous'=>is_array($old['active'] ?? null) ? $old['active'] : null];
+        $newText = $this->json($manifest);
+        if ($oldText !== '') {
+            $this->WriteAttributeString('AnalysisShardManifestBackup', $oldText);
+            if ($this->ReadAttributeString('AnalysisShardManifestBackup') !== $oldText) {
+                throw new RuntimeException('Manifest-Backup konnte nicht geschrieben werden.');
+            }
+        }
+        $this->WriteAttributeString('AnalysisShardManifest', $newText);
+        if ($this->ReadAttributeString('AnalysisShardManifest') !== $newText) {
+            throw new RuntimeException('Checkpoint-Manifest konnte nicht geschrieben werden.');
+        }
+        $restored = $this->readShardedAnalysisState();
+        if (!is_array($restored) || (int)$restored['nextTs'] !== (int)$state['nextTs']
+            || (int)$restored['chunks'] !== (int)$state['chunks']
+            || $restored['fingerprint'] !== $state['fingerprint']) {
+            throw new RuntimeException('Verifikation des persistenten Checkpoints fehlgeschlagen.');
+        }
+    }
+
+    /** @return array<string,mixed>|null */
+    private function readShardedAnalysisState(): ?array
+    {
+        $raw = $this->ReadAttributeString('AnalysisShardManifest');
+        if ($raw === '') { return null; }
+        $manifest = json_decode($raw, true);
+        if (!is_array($manifest)) {
+            $oldRaw = $this->ReadAttributeString('AnalysisShardManifestBackup');
+            $manifest = $oldRaw !== '' ? json_decode($oldRaw, true) : null;
+            if (!is_array($manifest)) {
+                throw new RuntimeException('Checkpoint-Manifest und Sicherung nicht lesbar.');
+            }
+        }
+        $errors = [];
+        foreach ([$manifest['active'] ?? null, $manifest['previous'] ?? null] as $entry) {
+            if (!is_array($entry)) { continue; }
+            try {
+                $bank = $entry['bank'] ?? '';
+                $hashes = $entry['hashes'] ?? null;
+                if (!in_array($bank, ['A','B'], true) || !is_array($hashes)) {
+                    throw new RuntimeException('ungueltiges Checkpointregister');
+                }
+                $parts = [];
+                foreach (SEMArchiveShardState::names() as $name) {
+                    $text = $this->ReadAttributeString('AnalysisShard' . $bank . '_' . $name);
+                    if ($text === '' || !hash_equals((string)($hashes[$name] ?? ''), hash('sha256',$text))) {
+                        throw new RuntimeException('Teilcheckpoint fehlt oder Pruefsumme ungueltig: ' . $name);
+                    }
+                    $parts[$name] = $text;
+                }
+                $state = SEMArchiveShardState::join($parts);
+                if ((int)$state['nextTs'] !== (int)($entry['nextTs'] ?? -1)
+                    || (int)$state['chunks'] !== (int)($entry['chunks'] ?? -1)
+                    || (string)$state['fingerprint'] !== (string)($entry['fingerprint'] ?? '')) {
+                    throw new RuntimeException('Checkpoint-Metadaten widersprechen sich.');
+                }
+                return $state;
+            } catch (Throwable $e) { $errors[] = $e->getMessage(); }
+        }
+        throw new RuntimeException('Weder aktueller noch vorheriger Checkpoint ist lesbar: '
+            . implode('; ', $errors));
+    }
+
+    /**
+     * Prefer verified sharded attributes. On first update, decode the 0.3.3
+     * string-variable checkpoint and migrate it WITHOUT resetting progress.
+     * A missing model cannot be rebuilt from a bare percentage/timestamp.
      */
     private function loadAnalysisState(): ?array
     {
+        $shards = $this->readShardedAnalysisState();
+        if ($shards !== null) { return $shards; }
         $checkpoint = '';
         if (method_exists($this, 'GetValue')) {
-            try {
-                $checkpoint = (string)$this->GetValue('ArchiveCheckpoint');
-            } catch (Throwable $ignored) {
-                $checkpoint = '';
-            }
+            try { $checkpoint = (string)$this->GetValue('ArchiveCheckpoint'); }
+            catch (Throwable $ignored) { $checkpoint = ''; }
         }
         $lastProblem = null;
         if ($checkpoint !== '') {
@@ -1666,22 +1857,20 @@ class EnergyAnalyzer extends IPSModuleStrict
         if ($lastProblem !== null) {
             throw new RuntimeException('Vorhandener Analysezustand nicht lesbar: ' . $lastProblem);
         }
-        // Pre-0.3.3 Symcon buffers were volatile. If a persisted summary says an
-        // analysis had started but the underlying buffer vanished during a
-        // restart, DO NOT silently launch a new 0% analysis.
         if (method_exists($this, 'GetValue')) {
             try {
                 $summary = json_decode((string)$this->GetValue('AnalysisSummary'), true);
                 if (is_array($summary) && (int)($summary['chunks'] ?? 0) > 0) {
-                    throw new RuntimeException('Alter Analysefortschritt ist in der Ergebnisvariable vermerkt, aber der nicht persistente Modul-Puffer fehlt. Fortsetzung nicht sicher moeglich; Archiv bleibt unveraendert. Bitte bewusst zuruecksetzen.');
+                    throw new RuntimeException('Analysefortschritt vorhanden, aber das zugehoerige Lernmodell fehlt. '
+                        . 'Nur Prozent/Datum aus dem Archiv reicht nicht zum Fortsetzen. Bitte nicht unbeabsichtigt zuruecksetzen.');
                 }
             } catch (RuntimeException $e) { throw $e; }
-            catch (Throwable $ignored) { /* Fresh instance or no legacy summary. */ }
+            catch (Throwable $ignored) { /* Fresh instance. */ }
         }
         return null;
     }
 
-    /** Storage health without reading the raw archive or revealing the checkpoint. */
+    /** Storage and recorded progress health without bulk archive queries. */
     public function GetArchiveStorageDiagnostics(): string
     {
         $checkpoint = '';
@@ -1694,6 +1883,17 @@ class EnergyAnalyzer extends IPSModuleStrict
             $data = $this->GetBuffer($name);
             $sizes[$name] = ['bytes'=>strlen($data),
                 'compressed'=>SEMArchiveStateCodec::isCompressed($data)];
+        }
+        $manifest = json_decode($this->ReadAttributeString('AnalysisShardManifest'), true);
+        $bank = (string)($manifest['active']['bank'] ?? '');
+        $partSizes = [];
+        $total = 0;
+        if (in_array($bank, ['A','B'], true)) {
+            foreach (SEMArchiveShardState::names() as $part) {
+                $bytes = strlen($this->ReadAttributeString('AnalysisShard' . $bank . '_' . $part));
+                $partSizes[$part] = $bytes;
+                $total += $bytes;
+            }
         }
         $stateStatus = 'not_started';
         $progress = null;
@@ -1709,10 +1909,35 @@ class EnergyAnalyzer extends IPSModuleStrict
                         min(1.0, ((int)$state['nextTs']-$start)/($end-$start))), 2) : null];
             }
         } catch (Throwable $e) { $stateStatus='error: ' . $e->getMessage(); }
-        return $this->json(['status'=>$stateStatus, 'checkpointBytes'=>strlen($checkpoint),
-            'checkpointPersisted'=>$checkpoint !== '', 'buffers'=>$sizes,
-            'progress'=>$progress,
-            'note'=>'v0.3.3: komprimierter und persistent gesicherter Analysezustand. Ein kaputter Alt-Puffer fuehrt nicht mehr zum stillen Neustart.']);
+        $logging = [];
+        $archive = $this->archive();
+        foreach (['ArchiveProgressTs','ArchiveProgressPercent','ArchiveProgressChunks'] as $ident) {
+            $value = null;
+            $enabled = false;
+            try {
+                $value = $this->GetValue($ident);
+                $id = $this->GetIDForIdent($ident);
+                if ($archive > 0) { $enabled = AC_GetLoggingStatus($archive, $id); }
+                $latest = null;
+                if ($enabled && function_exists('AC_GetLoggedValues')) {
+                    $rows = AC_GetLoggedValues($archive, $id, 0, 0, 1);
+                    if (is_array($rows) && isset($rows[0]['TimeStamp'], $rows[0]['Value'])) {
+                        $latest = ['recordedAt'=>(int)$rows[0]['TimeStamp'],
+                            'value'=>$rows[0]['Value']];
+                    }
+                }
+            } catch (Throwable $ignored) { $latest = null; /* Not yet installed */ }
+            $logging[$ident] = ['value'=>$value,'archived'=>$enabled,'lastArchiveEntry'=>$latest];
+        }
+        return $this->json(['status'=>$stateStatus,
+            'storageMode'=>$bank !== '' ? 'sharded_persistent_attributes' : 'legacy_checkpoint_before_migration',
+            'legacyCheckpointBytes'=>strlen($checkpoint),
+            'checkpointPersisted'=>($bank !== '' || $checkpoint !== ''),
+            'checkpointPartsBytes'=>$partSizes, 'checkpointTotalBytes'=>$total,
+            'buffers'=>$sizes, 'progress'=>$progress, 'archivedProgress'=>$logging,
+            'note'=>'v0.3.4: Prozent/Zeitstempel/Zahl der Schritte werden als kleine Zahlenwerte archiviert. '
+                . 'Die Statistik wird in vielen geprueften persistenten A/B-Attributen gespeichert; '
+                . 'bei Update wird ein bestehender 0.3.3-Zwischenstand automatisch uebernommen.']);
     }
 
     private function archive(): int
