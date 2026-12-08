@@ -331,30 +331,49 @@
             table(box,[['label','Temperaturband / Tageszeit'],['heating','Heizsignal h',true],['idle','Ohne Heizsignal h',true],['difference','Differenz W',true]],matches);
           }
           addSection(box,'Neue Wärmepumpen-Zyklenerkennung · 5-Minuten-Daten');
-          box.append(elm('div','sem-small','Erkannte Vorlauftemperatur-Rampen sind HEIZ- bzw. WW-VERDACHT, keine echte Verdichterstatusmessung. Typisch: Heizen ca. +10 K in 20–30 min, Warmwasser ca. +20 K in 20 min. Der Betriebsstunden-Zähler ist kumulativ und wird nur als Differenz gültiger Archivstände ausgewertet. Das fertige stündliche Heizmodell bleibt separat erhalten.'));
-          const hc=elm('div','sem-grid');
-          hc.append(card('Heizzyklen · Indikator',fmt(heatCycles.heating?.cycles),'Zyklen'));
-          hc.append(card('Heizzyklus Ø Dauer',fmt(heatCycles.heating?.meanDurationMinutes,1),'Minuten'));
-          hc.append(card('Heizzyklus Ø Anstieg',fmt(heatCycles.heating?.meanRiseK,1),'K'));
-          hc.append(card('Warmwasserzyklen · Indikator',fmt(heatCycles.dhw?.cycles),'Zyklen'));
-          hc.append(card('WW-Zyklus Ø Dauer',fmt(heatCycles.dhw?.meanDurationMinutes,1),'Minuten'));
-          hc.append(card('WW-Zyklus Ø Anstieg',fmt(heatCycles.dhw?.meanRiseK,1),'K'));
-          hc.append(card('Laufzeitzähler Δ',fmt(heatCycles.operatingHoursCounter?.measuredRuntimeHours,2),'h','Gültige Zählerstandsdifferenzen, KEINE aus Heizzyklen geschätzten Betriebsstunden.'));
-          hc.append(card('Unvollständige Zyklen',fmt(heatCycles.incompleteCycles),'','Datenlücke oder ungewöhnlich lange Phase: nicht als zuverlässig erkannt gezählt.'));
-          box.append(hc);
-          if(heatCycles.status==='not_started')
-            box.append(elm('div','sem-note','Unter Werkzeuge → „Heiz-/WW-Zyklen (5 min) analysieren“ starten. Vorher unter Einstellungen optional den Betriebsstunden-Zähler zuordnen. Kein Reset anderer Analysen.'));
-          else if(heatCycles.status==='error')
-            box.append(elm('div','sem-alert sem-error',heatCycles.message||'Fehler beim Lesen des Heizzyklus-Zwischenstands.'));
-          else showProgress(box,heatCycles,'Heiz-/WW-Zyklen · eigene Rohdatenanalyse');
-          const rt=heatCycles.operatingHoursCounter||{};
-          if(rt.variableId){
-            box.append(elm('div','sem-small','Zähler-ID: '+rt.variableId+' · gültige Differenzintervalle: '+fmt(rt.validIntervals)+' · Zählerrücksetzungen: '+fmt(rt.resetEvents)+' · unplausible Intervalle: '+fmt(rt.implausibleIntervals)+'. Bei langen Aufzeichnungsabständen sind die Betriebsstunden nicht minutengenau einer Heizphase zuordenbar.'));
-          }else box.append(elm('div','sem-small','Noch kein archivierter Betriebsstunden-Zähler zugeordnet; die Temperaturzyklenanalyse funktioniert auch ohne ihn.'));
-          if((heatCycles.recentCycles||[]).length){
-            table(box,[['time','Start'],['mode','Typ'],['duration','Min',true],['rise','Anstieg K',true],['peak','Vorlauf max °C',true],['need','WW-Bedarf']],
-              heatCycles.recentCycles.slice(0,20).map(c=>({time:date(c.startTs),mode:c.mode==='dhw'?'Warmwasser':'Heizen',
-                duration:c.durationMinutes,rise:fmt(c.riseK,1),peak:fmt(c.peakSupplyC,1),need:c.dhwDemandAtStart?'ja':'–'})));
+          box.append(elm('div','sem-small','Vorlaufanstieg und Abkühlspur sind Temperaturindikatoren, KEINE gemessene Verdichterlaufzeit. 5-Minuten-Raster bedeutet nicht automatisch 5-Minuten-Rohdaten. Neue Auswertung trennt Zeit bis zur Erkennungsschwelle, Temperaturspur bis zur Abkühlung und Zuverlässigkeit der zugrundeliegenden Rohmesswerte.'));
+          if(heatCycles.status==='upgrade_required'){
+            box.append(elm('div','sem-alert sem-error','Erkennungsversion geändert: Alte Zykluszeiten (häufig 100/160 Minuten) sind nicht als Verdichterlaufzeit verwendbar. Bitte nur „Heiz-/WW-Zyklen zurücksetzen“ und diese Auswertung neu starten. Hauptanalyse und Heizungs-Stundenkontext behalten!'));
+          }else{
+            const hc=elm('div','sem-grid');
+            hc.append(card('Heizzyklen · Verdacht',fmt(heatCycles.heating?.cycles),'Ereignisse'));
+            hc.append(card('Heizen: Ø Anstiegszeit',fmt(heatCycles.heating?.meanRampMinutes,1),'Minuten','Bis zum eingestellten Heizanstieg; KEINE gemessene Verdichterlaufzeit.'));
+            hc.append(card('Heizen: Ø Temperaturspur',fmt(heatCycles.heating?.meanTemperatureTraceMinutes,1),'Minuten','Bis zur deutlichen Abkühlung, enthält Nachlauf und Wärmeträgheit.'));
+            hc.append(card('Warmwasser · Verdacht',fmt(heatCycles.dhw?.cycles),'Ereignisse'));
+            hc.append(card('Warmwasser: Ø Anstiegszeit',fmt(heatCycles.dhw?.meanRampMinutes,1),'Minuten','Bis zur eingestellten Warmwasser-Anstiegsschwelle.'));
+            hc.append(card('Warmwasser: Ø Temperaturspur',fmt(heatCycles.dhw?.meanTemperatureTraceMinutes,1),'Minuten','Diese Temperaturspur ist KEINE Verdichterlaufzeit.'));
+            hc.append(card('Heizen: Messbelege hoch/mittel',fmt((heatCycles.heating?.confidence?.high||0)+(heatCycles.heating?.confidence?.medium||0)),'Ereignisse','Mindestens zwei echte Rohmessungen im Anstieg mit begrenzten Abständen.'));
+            hc.append(card('WW: Messbelege hoch/mittel',fmt((heatCycles.dhw?.confidence?.high||0)+(heatCycles.dhw?.confidence?.medium||0)),'Ereignisse'));
+            hc.append(card('Laufzeitzähler Δ',fmt(heatCycles.operatingHoursCounter?.measuredRuntimeHours,2),'h','Gültige Zählerstandsdifferenzen, keine exakten Start-/Stoppzeiten.'));
+            hc.append(card('Unvollständige Zyklen',fmt(heatCycles.incompleteCycles),'','Datenlücke oder ungewöhnlich lange Phase.'));
+            box.append(hc);
+            if(heatCycles.status==='not_started')
+              box.append(elm('div','sem-note','Unter Werkzeuge → „Heiz-/WW-Zyklen (5 min) analysieren“ starten. Hauptanalyse bleibt unverändert.'));
+            else if(heatCycles.status==='error')
+              box.append(elm('div','sem-alert sem-error',heatCycles.message||'Fehler beim Lesen des Heizzyklus-Zwischenstands.'));
+            else showProgress(box,heatCycles,'Heiz-/WW-Zyklen · eigene Rohdatenanalyse');
+            if(heatCycles.validFlowPoints>0){
+              box.append(elm('div','sem-small','Vorlauf-Rohwert höchstens 5 min alt: '+fmt(heatCycles.flowFresh5minPercent,1)+' % der 5-min-Rasterpunkte · älter als 15 min: '+fmt(heatCycles.flowHeldOver15minPercent,1)+' % · längster vorgetragener Messwert: '+fmt(heatCycles.maxFlowHoldMinutes,0)+' min. Lange Vorträge machen kurze Heizzyklen unsicher.'));
+            }
+            const cfg=heatCycles.settings||{};
+            if(Object.keys(cfg).length){
+              box.append(elm('div','sem-small','Ausgewertete Schwellen: Heizen +'+fmt(cfg.heatingRiseK,1)+' K · Warmwasser +'+fmt(cfg.dhwRiseK,1)+' K · WW-Hysterese '+fmt(cfg.dhwHysteresisK,1)+' K · Vorlaufwerte max. '+fmt(cfg.sampleMaxAgeMinutes,0)+' min vortragen.'));
+            }
+            const rt=heatCycles.operatingHoursCounter||{};
+            if(rt.variableId){
+              box.append(elm('div','sem-small','Betriebsstunden-Zähler-ID '+rt.variableId+' · gültige Differenzintervalle '+fmt(rt.validIntervals)+' · Zählerrücksetzungen '+fmt(rt.resetEvents)+' · unplausible Intervalle '+fmt(rt.implausibleIntervals)+'. Zählerdifferenzen nicht minutengenau auf die thermischen Spuren verteilen.'));
+              if((rt.recentAnomalies||[]).length){
+                table(box,[['when','Zähler: Zeitpunkt'],['kind','Auffälligkeit'],['previous','Vorher h',true],['current','Nachher h',true]],
+                  rt.recentAnomalies.slice(-5).reverse().map(a=>({when:date(a.atTs),kind:a.reason,previous:fmt(a.previousHours,2),current:fmt(a.observedHours,2)})));
+              }
+            }else box.append(elm('div','sem-small','Noch kein archivierter Betriebsstunden-Zähler zugeordnet.'));
+            if((heatCycles.recentCycles||[]).length){
+              table(box,[['time','Start'],['mode','Typ'],['ramp','Anstieg min',true],['trace','Temp.-Spur min',true],['rise','Anstieg K',true],['quality','Rohmessungen'],['need','WW-Bedarf']],
+                heatCycles.recentCycles.slice(0,20).map(c=>({time:date(c.startTs),mode:c.mode==='dhw'?'Warmwasser':'Heizen',
+                  ramp:fmt(c.rampMinutes,0),trace:fmt(c.temperatureTraceMinutes,0),rise:fmt(c.rapidRiseK,1),
+                  quality:({high:'gut',medium:'mittel',low:'wenig'}[c.confidence]||'–')+' ('+fmt(c.freshRawReadingsOnRamp)+')',
+                  need:c.dhwDemandAtStart?'ja':'–'})));
+            }
           }
           addSection(box,'Waschmaschine und Trockner');
           table(box,[['name','Gerät'],['cycles','Programme',true],['avgKWh','Ø Energie kWh',true],['avgMinutes','Ø Minuten',true]],[

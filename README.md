@@ -1,3 +1,11 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.10
+
+**Korrektur der Heiz-/WW-Zyklendiagnose nach realen Auswertungen:** Die Version 0.3.9 meldete für alle 201 bisherigen Heiz-/WW-Ereignisse Dauern über 60 Minuten, oft exakt 100 bzw. 160 Minuten. Diese Dauer war die **Temperaturspur bis zur Abkühlung**, nicht die wirkliche Verdichterlaufzeit. Version 0.3.10 trennt jetzt **Zeit bis zum schnellen Anstieg**, **thermische Spur bis zum Abkühlen** und **Qualität/Frequenz der echten Rohmessungen**. Der Betriebsstunden-Zähler zeigt eventuelle Rücksetzungen mit Zeitpunkt an. Die HTML-Kachel beschriftet die Werte eindeutig und zeigt die verwendeten Schwellenwerte.
+
+**Nach dem Upgrade:** Zur Vermeidung inkompatibler Statistikmischung muss **einmal ausschließlich die 5-Minuten-Heizzyklus-Auswertung** zurückgesetzt und neu gestartet werden. Die Hauptanalyse (17.000+ Verbrauchsstunden), die abgeschlossene Heizungs-Stundenanalyse, SmartCharge, Wallbox-Historie, Speicher- und Wasch-/Trocknerstatistiken bleiben **unverändert**. Die älteren Zyklusdaten werden bis dahin als `upgrade_required` angezeigt, nicht stillschweigend neu berechnet. `SEM_GetForecast()` wird nicht geändert. **Anleitung:** [`docs/v0.3.10-heat-cycle-quality.md`](docs/v0.3.10-heat-cycle-quality.md).
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.9
 
 **Neu: Kurze Heiz- und Warmwasserzyklen erkennen.** Der EnergyAnalyzer bietet eine **separate, persistente 5-Minuten-Rohdatenanalyse** von Vorlauf-/Rücklauf- und Warmwassertemperaturen. Sie berücksichtigt die beobachteten etwa +10 K Vorlaufanstieg bei Heizen, etwa +20 K bei Warmwasser sowie die 4-K-Warmwasser-Hysterese als unterstützendes Signal. Ein optionaler Float-**Betriebsstunden-ZÄHLER** wird nur per **Zählerstandsdifferenz** ausgewertet, nicht als Ein/Aus-Status. Unsichere Ereignisse bleiben ausdrücklich als Indikatoren gekennzeichnet. Die bestehenden historischen Haus- und Stundenkontextmodelle werden **nicht** verändert; kein Heizungsstrom-Aufschlag und keine Gerätesteuerung.

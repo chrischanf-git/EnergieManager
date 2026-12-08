@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.3.9 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.3.10 – plausible and robust multi-source archive analysis.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
@@ -228,14 +228,14 @@ class EnergyAnalyzer extends IPSModuleStrict
         $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueThermal', 'caption' => 'Wärmepumpen-Kontext automatisch archivieren / weiter analysieren (Standard AUS)'];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalChunkDays', 'caption' => 'Heizungs-/Wetter-Archiv je Schritt (Tage, maximal 90; Standard 14)', 'minimum' => 1, 'maximum' => 90];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalUpdateMinutes', 'caption' => 'Abstand zwischen zwei Heizungs-Analyseschritten (Minuten; ab 1)', 'minimum' => 1, 'maximum' => 240];
-        $elements[] = ['type' => 'Label', 'caption' => 'NEU – 5-MINUTEN-WÄRMEPUMPENZYKLEN: Unabhängige Rohdatenanalyse. Etwa +10 K Vorlauf in 20–30 min = Heizverdacht; etwa +20 K in 20 min = WW-Verdacht. Warmwasser-Schaltschwelle Ist <= Soll − 4 K ist nur ein zusätzliches Signal. Betriebsstunden ist ein kumulativer Float-Zähler: Differenzen in STUNDEN, kein Ein/Aus-Status. Diese Analyse ändert weder das erlernte Hausprofil noch den fertigen Heizungs-Kontext. Mehrtägige Rohdatenfenster können wegen des unveränderten Archivlimits abgelehnt werden; dann kleineres Fenster wählen.'];
+        $elements[] = ['type' => 'Label', 'caption' => 'V0.3.10 – HEIZ-/WW-ZYKLEN: Der kurze Vorlaufanstieg (Schwellenwert erreicht) und die oft ueber 100 Minuten dauernde Temperaturspur bis zur Abkuehlung werden GETRENNT ausgewiesen. Beides sind keine gemessenen Verdichter-Ein/Aus-Zeiten. Das 5-Minuten-Raster ist aus Rohdaten interpoliert; bei grossen Messabstaenden ist die Erkennung unsicher. WW-Hysterese 4 K ist nur Zusatzsignal. Betriebsstunden sind kumulative Zaehlerstandsdifferenzen. Beim Upgrade nur die Zyklenanalyse zuruecksetzen, NICHT das Haus-Lernmodell oder den fertigen Heizungs-Stundenkontext.'];
         $elements[] = ['type' => 'SelectVariable', 'name' => 'HeatPumpHoursVariable', 'caption' => 'Optional: Wärmepumpe kumulative Betriebsstunden (Float-Zähler, archiviert)', 'validVariableTypes' => [1, 2]];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatPumpHoursScale', 'caption' => 'Betriebsstunden-Faktor: Stunden = 1; Minuten = 0,016667', 'digits' => 6, 'minimum' => 0.000001, 'maximum' => 100];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleHeatingRiseK', 'caption' => 'Heizzyklus: schneller Vorlaufanstieg (K)', 'digits' => 1, 'minimum' => 4, 'maximum' => 18];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleDhwRiseK', 'caption' => 'Warmwasserzyklus: schneller Vorlaufanstieg (K)', 'digits' => 1, 'minimum' => 8, 'maximum' => 35];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleDhwHysteresisK', 'caption' => 'Warmwasser-Sollhysterese (K; Standard 4)', 'digits' => 1, 'minimum' => 1, 'maximum' => 15];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleMaxCycleMinutes', 'caption' => 'Maximale Heiz-/WW-Zyklusdauer (Minuten; auch laengere Heizphasen)', 'minimum' => 60, 'maximum' => 480];
-        $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleSampleMaxAgeMinutes', 'caption' => 'Vorlaufwert maximal fortschreiben (Minuten; zu alte Werte = Lücke)', 'minimum' => 10, 'maximum' => 180];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleSampleMaxAgeMinutes', 'caption' => 'Vorlauf-Rohwert fortschreiben (Minuten; 75 min kann 20-min-Zyklen verfälschen; Rohdatenabdeckung prüfen)', 'minimum' => 10, 'maximum' => 180];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleChunkHours', 'caption' => 'Rohdaten-Archiv je Heizzyklus-Schritt (Stunden; max. 168)', 'minimum' => 1, 'maximum' => 168];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleRawCapPerStep', 'caption' => 'Maximale Rohwerte je Heizzyklus-Schritt (Archivschutz)', 'minimum' => 100, 'maximum' => 9000];
         $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueHeatCycles', 'caption' => 'Heizungs-Zyklenanalyse automatisch fortsetzen (Standard AUS)'];
@@ -917,7 +917,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $from = (int)(ceil($from / SEMThermalCycles::STEP_SECONDS) * SEMThermalCycles::STEP_SECONDS);
         if ($from >= $now) { return $this->json(['status'=>'unavailable','reason'=>'no_raw_flow_history_in_period']); }
         $fingerprint = hash('sha256', $this->json([
-            'kind'=>'heat-cycle-raw-v1','years'=>$years,'archive'=>$archive,
+            'kind'=>'heat-cycle-raw-v2','years'=>$years,'archive'=>$archive,
             'sources'=>array_intersect_key($groups, array_flip($roles)), 'runtimeId'=>$counterId, 'runtimeScale'=>$counterScale,
             'cfg'=>$cfg, 'flowMaxAge'=>$this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes')
         ]));
@@ -927,9 +927,13 @@ class EnergyAnalyzer extends IPSModuleStrict
         if ($state === null) { $state = SEMThermalCycles::begin($fingerprint,$from,$now,$counterId); }
         if (($state['fingerprint'] ?? '') !== $fingerprint) {
             return $this->json(['status'=>'unavailable','reason'=>'heat_cycle_settings_changed_reset_required',
-                'note'=>'Nur die 5-Minuten-Heizzyklusanalyse zuruecksetzen, NICHT den EnergyAnalyzer und NICHT den Heizungs-Stundenkontext.']);
+                'note'=>'Erkennungsregeln wurden aktualisiert oder Einstellungen geaendert. Nur die 5-Minuten-Heizzyklusanalyse zuruecksetzen, NICHT den EnergyAnalyzer und NICHT den Heizungs-Stundenkontext.']);
         }
         if ((int)$state['nextTs'] >= (int)$state['endTs']) { return $this->GetHeatCyclesProfile(); }
+        // Thresholds are part of the persisted diagnosis; never display defaults
+        // when an instance has in fact configured a different sensitivity.
+        $state['settings'] = $cfg;
+        $state['settings']['sampleMaxAgeMinutes'] = $this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes');
         $start = (int)$state['nextTs'];
         $limitHours = max(1, min(168, $this->ReadPropertyInteger('HeatCycleChunkHours')));
         $end = min((int)$state['endTs'], $start + $limitHours * 3600);
@@ -938,6 +942,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $remaining = max(100, min(9000, $this->ReadPropertyInteger('HeatCycleRawCapPerStep')));
         $maxFlowAge = max(10, min(180, $this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes'))) * 60;
         $values = [];
+        $flowAges = [];
         try {
             foreach ($roles as $role) {
                 $maxAge = match ($role) {
@@ -952,8 +957,13 @@ class EnergyAnalyzer extends IPSModuleStrict
                     'HotWaterTargetC' => [25.0,75.0],
                     default => [-100.0,100.0]
                 };
-                $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
-                    $start,$end,$step,$maxAge,$range[0],$range[1],$remaining);
+                if ($role === 'FlowC') {
+                    $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
+                        $start,$end,$step,$maxAge,$range[0],$range[1],$remaining,$flowAges);
+                } else {
+                    $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
+                        $start,$end,$step,$maxAge,$range[0],$range[1],$remaining);
+                }
             }
             $counterRows = [];
             if ($counterId > 0 && is_array($counterMeta) && (int)($counterMeta['RecordCount'] ?? 0) > 0) {
@@ -987,7 +997,8 @@ class EnergyAnalyzer extends IPSModuleStrict
                 $values['FlowC'][$i] ?? null,
                 $values['ReturnC'][$i] ?? null,
                 $values['HotWaterC'][$i] ?? null,
-                $values['HotWaterTargetC'][$i] ?? null,$cfg);
+                $values['HotWaterTargetC'][$i] ?? null,$cfg,
+                $flowAges[$i] ?? null);
         }
         $state['nextTs'] = $end;
         ++$state['chunks'];
@@ -1042,9 +1053,13 @@ class EnergyAnalyzer extends IPSModuleStrict
 
     /** Bounded 5-min sampling, source priority and historical aliases. */
     private function readHeatCycleResampled(int $archive, array $definitions, int $from, int $until,
-        int $step, int $maxAge, float $minValue, float $maxValue, int &$remaining): array
+        int $step, int $maxAge, float $minValue, float $maxValue, int &$remaining,
+        ?array &$sampleAgeSeconds = null): array
     {
         $samples = array_fill(0, intdiv($until-$from, $step), null);
+        if ($sampleAgeSeconds !== null) {
+            $sampleAgeSeconds = array_fill(0, count($samples), null);
+        }
         foreach ($definitions as $def) {
             $sourceFrom = max($from, (int)$def['fromTs'], (int)$def['firstArchiveTs']);
             $sourceEnd = min($until, (int)$def['toTs'], (int)$def['lastArchiveTs'] + $maxAge);
@@ -1089,6 +1104,9 @@ class EnergyAnalyzer extends IPSModuleStrict
                 }
                 if ($lastTs !== null && $lastValue !== null && $ts - $lastTs <= $maxAge) {
                     $samples[$i] = $lastValue;
+                    if ($sampleAgeSeconds !== null) {
+                        $sampleAgeSeconds[$i] = $ts - $lastTs;
+                    }
                 }
             }
         }
@@ -1101,6 +1119,15 @@ class EnergyAnalyzer extends IPSModuleStrict
         catch (Throwable $e) { return $this->json(['status'=>'error',
             'reason'=>'heat_cycle_checkpoint_unreadable', 'message'=>$e->getMessage()]); }
         if ($state === null) { return $this->json(['status'=>'not_started']); }
+        if ((int)($state['version'] ?? 0) !== SEMThermalCycles::VERSION) {
+            return $this->json([
+                'status'=>'upgrade_required', 'reason'=>'heat_cycle_algorithm_updated',
+                'oldAlgorithmVersion'=>(int)($state['version'] ?? 0),
+                'newAlgorithmVersion'=>SEMThermalCycles::VERSION,
+                'previousProcessedUntil'=>$state['nextTs'] ?? null,
+                'note'=>'Nur diese 5-Minuten-Zyklenanalyse zuruecksetzen und neu berechnen. Die Hauptanalyse, das aktive Lernmodell und der fertige Stunden-Heizungskontext bleiben unberuehrt.'
+            ]);
+        }
         return $this->json(SEMThermalCycles::report($state));
     }
 
