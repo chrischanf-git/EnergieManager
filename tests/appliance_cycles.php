@@ -149,6 +149,12 @@ assert($profile['washer']['meanEnergyKWh'] > 0.5);
 assert($profile['dryer']['meanEnergyKWh'] > 0.5);
 assert($profile['washer']['maxEnergyKWh'] > 0.6);
 assert(!empty($profile['washer']['startHourBins']));
+assert(strlen($GLOBALS['__sem_attributes'][9500]['ApplianceCheckpointCurrent'] ?? '') > 0);
+// Re-created module instance has no runtime buffers but must still expose the
+// completed cycles through persistent Symcon attributes (no reread necessary).
+$afterRestart=new EnergyAnalyzer(); $afterRestart->Create();
+$persisted=json_decode($afterRestart->GetApplianceProfile(), true, 512, JSON_THROW_ON_ERROR);
+assert($persisted['washer']['cycles']===2 && $persisted['dryer']['cycles']===1);
 // A changed threshold must block resume without erasing anything.
 $m->set('WasherStartW', 40);
 $guard=json_decode($m->ProcessApplianceNext(), true);

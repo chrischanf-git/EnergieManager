@@ -82,7 +82,7 @@ assert(array_sum(array_map('strlen',$parts))>SEMArchiveStateCodec::MAX_WIRE_BYTE
   'A >192KB combined state is required to exercise the old limit');
 $m=new EnergyAnalyzer();$m->Create();
 $m->ApplyChanges();
-assert(count($GLOBALS['logging'][8000]??[])===3,'three numeric progress variables should log');
+assert(count($GLOBALS['logging'][8000]??[])===5,'three archive and two thermal numeric progress variables should log');
 $m->forceState($s);
 $d=json_decode($m->GetArchiveStorageDiagnostics(),true,512,JSON_THROW_ON_ERROR);
 assert($d['status']==='ok');

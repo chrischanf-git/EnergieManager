@@ -1,3 +1,13 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.7
+
+**Neu:** Getrennte, dauerhafte Analyse von Wärmepumpen-/Warmwasser-**Indikatoren** anhand zeitgleicher Haus-, Wetter-, Vor-/Rücklauf- und WW-Archivstunden. Eigene HTML-Kachel-Anzeige mit Wärme-Statistiken und Fortschritt; wahlweise 14-Tage-Schritte und optionales automatisches Fortsetzen. Wasch-/Trockner-**Programmprofile** überleben dank persistenter Checkpoints Symcon-Neustarts; 15-Minuten-Lastformen und letzte Programme werden grafisch angezeigt. Das EnergyManager-Dashboard zeigt zusätzlich Prognose-RMSE, PV-Prognose gegen PV-Ist sowie die Lernmodell-Gegenprobe je 1/6/24 Stunden Vorlauf.
+
+**Beim Update von 0.3.6 NICHT die Hauptanalyse zurücksetzen.** Die erlernten **17.309** Hausstunden und die aktive, wetterabhängige Prognose bleiben unverändert. Die neue Heizungs-/Warmwasseranalyse beginnt separat bei 0 % und verändert **nicht** `SEM_GetForecast()`; SmartCharge bleibt im Simulationsbetrieb. Die bisherigen drei `...TrainingSamples`-Diagnosewerte des EnergyManagers zählen nur den Kurzzeit-Fallback und sind **nicht** die komplette mehrjährige Trainingsbasis.
+
+Anleitung und Grenzen (keine echte Verdichterleistungsmessung): **[`docs/v0.3.7-thermal-context.md`](docs/v0.3.7-thermal-context.md)**.
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.6
 
 Neu: Bestaetigte Wallbox-Inbetriebnahme als historische Zeitgrenze. Auswertbare komplette Hausleistungsstunden vor dem ersten Wallbox-Archivwert (oder eingestelltem Datum) sind von Natur aus wallboxfrei; ab Einbau wird nur bei gemessener zeitgleicher Wallbox-Leistung korrigiert. Aktuelle Checkpoints werden NICHT automatisch geloescht; fuer das korrigierte Modell muss die alte statistische Analyse einmal manuell neu berechnet werden. Siehe `docs/v0.3.6-wallbox-installation.md`.

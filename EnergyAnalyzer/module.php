@@ -12,6 +12,7 @@ require_once __DIR__ . '/libs/ApplianceCycles.php';
 require_once __DIR__ . '/libs/ArchiveStateCodec.php';
 require_once __DIR__ . '/libs/ArchiveShardState.php';
 require_once __DIR__ . '/libs/WallboxEpoch.php';
+require_once __DIR__ . '/libs/ThermalContext.php';
 require_once __DIR__ . '/../libs/VisualDashboard.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
 
@@ -72,14 +73,19 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterPropertyInteger('ApplianceSampleMaxAgeMinutes', 60);
         $this->RegisterPropertyInteger('ApplianceRawCapPerStep', 8000);
         $this->RegisterPropertyInteger('ApplianceChunkHours', 24);
+        $this->RegisterPropertyBoolean('AutoContinueThermal', false);
+        $this->RegisterPropertyInteger('ThermalChunkDays', 14);
+        $this->RegisterPropertyInteger('ThermalUpdateMinutes', 30);
         $this->RegisterPropertyBoolean('AutoContinueAppliances', false);
         $this->RegisterPropertyInteger('ApplianceUpdateMinutes', 60);
+        $this->RegisterTimer('ContinueThermalAnalysis', 0, 'SEA_ProcessThermalNext($_IPS["TARGET"]);');
         $this->RegisterTimer('ContinueApplianceAnalysis', 0, 'SEA_ProcessApplianceNext($_IPS["TARGET"]);');
         $this->RegisterTimer('ContinueAnalysis', 0, 'SEA_ProcessNext($_IPS["TARGET"]);');
         $this->RegisterVariableString('AnalysisStatus', 'Archiv-Analyse Status', '', 10);
         $this->RegisterVariableString('AnalysisSummary', 'Archiv-Analyse Ergebnis (JSON)', '', 20);
         $this->RegisterVariableString('ApplianceStatus', 'Gerätezyklen – Status', '', 30);
         $this->RegisterVariableString('ApplianceSummary', 'Gerätezyklen – Übersicht (JSON)', '', 40);
+        $this->RegisterVariableString('ThermalStatus', 'Wärmepumpen-Kontext – Status', '', 45);
         // Unlike SetBuffer(), this is persisted by Symcon across service restarts.
         // Stores only a compressed statistical checkpoint, never raw archive rows.
         $this->RegisterVariableString('ArchiveCheckpoint', 'Archiv-Analyse Zwischenstand (intern, Altformat)', '', 95);
@@ -88,8 +94,14 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterVariableInteger('ArchiveProgressTs', 'Archiv – letzter abgeschlossener Zeitpunkt (Unix)', [], 81);
         $this->RegisterVariableFloat('ArchiveProgressPercent', 'Archiv – Fortschritt in Prozent', [], 82);
         $this->RegisterVariableInteger('ArchiveProgressChunks', 'Archiv – verarbeitete Abschnitte', [], 83);
+        $this->RegisterVariableInteger('ThermalProgressTs', 'Heizungsanalyse – letzter abgeschlossener Zeitpunkt', [], 85);
+        $this->RegisterVariableFloat('ThermalProgressPercent', 'Heizungsanalyse – Fortschritt in Prozent', [], 86);
         // Persistent A/B banks: each measurement receives a separate small
         // checkpoint component. The tiny manifest is committed last.
+        $this->RegisterAttributeString('ThermalCheckpointCurrent', '');
+        $this->RegisterAttributeString('ThermalCheckpointBackup', '');
+        $this->RegisterAttributeString('ApplianceCheckpointCurrent', '');
+        $this->RegisterAttributeString('ApplianceCheckpointBackup', '');
         $this->RegisterAttributeString('AnalysisShardManifest', '');
         $this->RegisterAttributeString('AnalysisShardManifestBackup', '');
         foreach (['A', 'B'] as $bank) {
@@ -115,6 +127,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         }
         $this->SetTimerInterval('ContinueAnalysis', $this->ReadPropertyBoolean('AutoContinue') ?
             max(5, min(120, $this->ReadPropertyInteger('UpdateMinutes'))) * 60000 : 0);
+        $this->SetTimerInterval('ContinueThermalAnalysis', $this->ReadPropertyBoolean('AutoContinueThermal') ?
+            max(15, min(240, $this->ReadPropertyInteger('ThermalUpdateMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueApplianceAnalysis', $this->ReadPropertyBoolean('AutoContinueAppliances') ?
             max(15, min(240, $this->ReadPropertyInteger('ApplianceUpdateMinutes'))) * 60000 : 0);
     }
@@ -122,7 +136,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.6: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.7: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 10],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (schrittweise, ressourcenschonend)', 'minimum' => 1, 'maximum' => 31],
@@ -188,7 +202,11 @@ class EnergyAnalyzer extends IPSModuleStrict
                 ['name' => 'hourSpread', 'caption' => 'Stunden-Spannweite', 'width' => '120px', 'add' => 20, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2]]
             ]
         ];
-        $elements[] = ['type' => 'Label', 'caption' => 'GERÄTEZYKLEN: Aus den archivierten ROH-Leistungswerten von Waschmaschine und Trockner werden zeitabhängige Laufzeiten, kWh und typische 15-Minuten-Lastverläufe geschätzt. Pro Schritt höchstens 24 Stunden; dieser Scan ist getrennt von der stündlichen Archivprofil-Analyse. Bei fehlenden Rohdaten keine erfundenen Waschzyklen. Zunächst nur Analyse, keine Start- oder Schaltbefehle.'];
+        $elements[] = ['type' => 'Label', 'caption' => 'THERMISCHE KONTEXTANALYSE v0.3.7: Eigenstaendiger, wiederaufnehmbarer Statistiklauf aus historischen Haus-, Wetter-, Vorlauf-, Ruecklauf- und Warmwasser-Stunden. Nur wenn zeitgleich Wallbox und Geraete gemessen sind, entsteht eine bereinigte Leistungs-Gegenueberstellung. Ergebnis ist KEINE gemessene Verdichterleistung. Das aktive Verbrauchsmodell wird nicht veraendert.'];
+        $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueThermal', 'caption' => 'Wärmepumpen-Kontext automatisch archivieren / weiter analysieren (Standard AUS)'];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalChunkDays', 'caption' => 'Heizungs-/Wetter-Archiv je Schritt (Tage, maximal 14)', 'minimum' => 1, 'maximum' => 14];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalUpdateMinutes', 'caption' => 'Abstand zwischen zwei Heizungs-Analyseschritten (Minuten)', 'minimum' => 15, 'maximum' => 240];
+        $elements[] = ['type' => 'Label', 'caption' => 'GERÄTEZYKLEN: Aus den archivierten ROH-Leistungswerten von Waschmaschine und Trockner werden zeitabhängige Laufzeiten, kWh und typische 15-Minuten-Lastverläufe geschätzt. Pro Schritt standardmaessig 24, optional bis 72 Stunden (unter Rohdatenlimit); dieser Scan ist getrennt von der stündlichen Archivprofil-Analyse. Bei fehlenden Rohdaten keine erfundenen Waschzyklen. Zunächst nur Analyse, keine Start- oder Schaltbefehle.'];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'WasherStartW', 'caption' => 'Waschmaschine: Mindestleistung zum Erkennen eines Programms (W)', 'minimum' => 5, 'maximum' => 1000];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'DryerStartW', 'caption' => 'Trockner: Mindestleistung zum Erkennen eines Programms (W)', 'minimum' => 5, 'maximum' => 1000];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceStartHoldMinutes', 'caption' => 'Start erst nach X Minuten über Mindestleistung', 'minimum' => 1, 'maximum' => 10];
@@ -198,7 +216,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceMaxCycleMinutes', 'caption' => 'Maximale Programmdauer (Minuten; länger = unplausibel)', 'minimum' => 120, 'maximum' => 960];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceSampleMaxAgeMinutes', 'caption' => 'Messwert ohne neue Aufzeichnung maximal X Minuten fortschreiben', 'minimum' => 2, 'maximum' => 240];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceRawCapPerStep', 'caption' => 'Maximale Rohwerte pro Geräte-Analyseschritt (SymBox-Schutz)', 'minimum' => 100, 'maximum' => 9500];
-        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceChunkHours', 'caption' => 'Geräte-Archiv je Schritt lesen (Stunden; max. 24)', 'minimum' => 1, 'maximum' => 24];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceChunkHours', 'caption' => 'Geräte-Archiv je Schritt lesen (Stunden; max. 72; Rohdatenlimit beachten)', 'minimum' => 1, 'maximum' => 72];
         $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueAppliances', 'caption' => 'Gerätezyklen automatisch weiter analysieren (Standard AUS)'];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ApplianceUpdateMinutes', 'caption' => 'Abstand zwischen zwei Geräte-Analyseschritten (Minuten)', 'minimum' => 15, 'maximum' => 240];
         $elements[] = ['type' => 'Label', 'caption' => 'Qualitaetsbericht: rejectedHours, correctedHours, rejectedRawSamples und rejectedExamples in SEA_GetProfile bzw. Analyseergebnis. Keine Originaldaten werden geloescht. Bei Parameterwechsel: Analyse zuruecksetzen und neu verarbeiten.'];
@@ -217,6 +235,9 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Wetter und Verbrauch: nächsten Zeitabschnitt verknüpfen', 'onClick' => 'echo SEA_ProcessLinkedNext($id);'],
             ['type' => 'Button', 'caption' => 'Temperaturabhängige Analyse anzeigen', 'onClick' => 'echo SEA_GetLinkedProfile($id);'],
             ['type' => 'Button', 'caption' => 'Temperaturanalyse zurücksetzen', 'confirm' => 'Nur Wetter-Verknüpfungsdaten zurücksetzen?', 'onClick' => 'echo SEA_ResetLinkedAnalysis($id);'],
+            ['type' => 'Button', 'caption' => 'Wärmepumpen-Kontext: nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessThermalNext($id);'],
+            ['type' => 'Button', 'caption' => 'Wärmepumpen-Kontext: Ergebnisse anzeigen', 'onClick' => 'echo SEA_GetThermalProfile($id);'],
+            ['type' => 'Button', 'caption' => 'Wärmepumpen-Kontext zurücksetzen', 'confirm' => 'Nur thermische Kontextauswertung zurücksetzen?', 'onClick' => 'echo SEA_ResetThermalAnalysis($id);'],
             ['type' => 'Button', 'caption' => 'Waschmaschine/Trockner: nächsten Rohdaten-Abschnitt analysieren', 'onClick' => 'echo SEA_ProcessApplianceNext($id);'],
             ['type' => 'Button', 'caption' => 'Wasch-/Trockengänge: Kurzbericht anzeigen', 'onClick' => 'echo SEA_GetApplianceProfile($id);'],
             ['type' => 'Button', 'caption' => 'Wasch-/Trockengänge zurücksetzen', 'confirm' => 'Nur erlernte Gerätezyklen zurücksetzen? Archiv bleibt erhalten.', 'onClick' => 'echo SEA_ResetApplianceAnalysis($id);'],
@@ -295,6 +316,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         $ap = is_array($ap) ? $ap : [];
         $linked = json_decode($this->GetLinkedProfile(), true);
         $linked = is_array($linked) ? $linked : [];
+        $thermal = json_decode($this->GetThermalProfile(), true);
+        $thermal = is_array($thermal) ? $thermal : [];
         try {
             $model = $this->readArchiveBuffer('ForecastModel') ?? [];
             if ($model === [] && $state !== []) {
@@ -317,7 +340,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             'thermalIndicators'=>$model['thermalIndicators'] ?? [],
             'storageError'=>$model['storageError'] ?? null,
         ];
-        return ['forecastModel'=>$modelSummary, 'history'=>$history, 'appliances'=>$ap, 'linked'=>$linked,
+        return ['forecastModel'=>$modelSummary, 'history'=>$history, 'appliances'=>$ap, 'linked'=>$linked, 'thermal'=>$thermal,
             'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
     }
 
@@ -348,7 +371,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             $request = SEMVisualDashboard::parseRequest($Value);
             $action = $request['action'];
             $requestId = SEMVisualDashboard::requestId($request);
-            if (in_array($action, ['reset','resetAppliances','resetLinked'], true)
+            if (in_array($action, ['reset','resetAppliances','resetLinked','resetThermal'], true)
                 && ($request['confirmed'] ?? false) !== true) {
                 throw new InvalidArgumentException('Zurücksetzen muss bestätigt werden');
             }
@@ -370,6 +393,9 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'forecastModel' => json_decode($this->GetForecastModel(), true, 512, JSON_THROW_ON_ERROR),
                 'linked' => json_decode($this->ProcessLinkedNext(), true, 512, JSON_THROW_ON_ERROR),
                 'linkedProfile' => json_decode($this->GetLinkedProfile(), true, 512, JSON_THROW_ON_ERROR),
+                'thermalNext' => json_decode($this->ProcessThermalNext(), true, 512, JSON_THROW_ON_ERROR),
+                'thermalProfile' => json_decode($this->GetThermalProfile(), true, 512, JSON_THROW_ON_ERROR),
+                'resetThermal' => json_decode($this->ResetThermalAnalysis(), true, 512, JSON_THROW_ON_ERROR),
                 'processAppliances' => json_decode($this->ProcessApplianceNext(), true, 512, JSON_THROW_ON_ERROR),
                 'applianceProfile' => json_decode($this->GetApplianceProfile(), true, 512, JSON_THROW_ON_ERROR),
                 'reset' => json_decode($this->ResetAnalysis(), true, 512, JSON_THROW_ON_ERROR),
@@ -603,6 +629,244 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->SetBuffer('LinkedState','');
         $this->pushDashboardState();
         return $this->json(['status'=>'reset','note'=>'Wetter-Zusammenhänge gelöscht, Originalarchiv unverändert.']);
+    }
+
+    /**
+     * An independent archive analysis that does NOT touch the fully trained
+     * v0.3.6 consumption model. Only bounded hourly summaries are processed.
+     * Optional semaphore avoids two dashboard/timer requests writing the same
+     * persistent checkpoint at once.
+     */
+    public function ProcessThermalNext(): string
+    {
+        $locked = false;
+        $key = 'SEM_Thermal_' . $this->InstanceID;
+        if (function_exists('IPS_SemaphoreEnter')) {
+            if (!IPS_SemaphoreEnter($key, 100)) {
+                return $this->json(['status'=>'busy', 'note'=>'Thermische Archiv-Auswertung läuft bereits.']);
+            }
+            $locked = true;
+        }
+        try { return $this->processThermalNextUnlocked(); }
+        finally { if ($locked) { IPS_SemaphoreLeave($key); } }
+    }
+
+    private function processThermalNextUnlocked(): string
+    {
+        $archive = $this->archive();
+        if ($archive <= 0) { return $this->json(['status'=>'unavailable','reason'=>'archive_missing']); }
+        try {
+            $groups = $this->configuredSources();
+            $rules = $this->plausibilityRules();
+        } catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'source_configuration', 'message'=>$e->getMessage()]);
+        }
+        $checked = json_decode($this->CheckSources(), true);
+        if (!is_array($checked) || isset($checked['sourceConfigurationError'])) {
+            return $this->json(['status'=>'unavailable','reason'=>'source_check_failed']);
+        }
+        $roles = ['HousePower','OutsideC','WallboxPower','WasherPower','DryerPower',
+            'HotWaterC','HotWaterTargetC','FlowC','ReturnC'];
+        $sources = [];
+        foreach ($roles as $role) {
+            $sources[$role] = [];
+            $usable = [];
+            foreach (($checked['sources'][$role]['selectedVariables'] ?? []) as $info) {
+                if (($info['usable'] ?? false) === true) {
+                    $usable[(int)$info['id']] = $info;
+                }
+            }
+            foreach (($groups[$role] ?? []) as $def) {
+                $meta = $usable[(int)$def['id']] ?? null;
+                if (!is_array($meta)) { continue; }
+                $def['firstArchiveTs'] = (int)($meta['firstArchiveTs'] ?? 0);
+                $def['lastArchiveTs'] = (int)($meta['lastArchiveTs'] ?? 0);
+                $sources[$role][] = $def;
+            }
+            usort($sources[$role], static fn(array $a, array $b): int =>
+                ((int)$b['priority'] <=> (int)$a['priority'])
+                ?: ((int)$b['firstArchiveTs'] <=> (int)$a['firstArchiveTs'])
+            );
+        }
+        if (($sources['HousePower'] ?? []) === [] || ($sources['OutsideC'] ?? []) === []) {
+            return $this->json(['status'=>'unavailable','reason'=>'house_or_outside_archive_missing']);
+        }
+        try {
+            $epoch = SEMWallboxEpoch::resolve($this->ReadPropertyString('WallboxInstalledAt'),
+                $checked['sources']['WallboxPower']['selectedVariables'] ?? []);
+        } catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'invalid_wallbox_installation', 'message'=>$e->getMessage()]);
+        }
+        $now = intdiv(time(), 3600) * 3600;
+        $years = max(1, min(10, $this->ReadPropertyInteger('HistoryYears')));
+        $from = strtotime('-' . $years . ' years', $now);
+        if ($from === false) { return $this->json(['status'=>'error','reason'=>'analysis_start_invalid']); }
+        $from = max((int)$from, min(array_column($sources['HousePower'], 'firstArchiveTs')),
+            min(array_column($sources['OutsideC'], 'firstArchiveTs')));
+        $from = intdiv($from + 3599, 3600) * 3600;
+        if ($from >= $now) { return $this->json(['status'=>'unavailable','reason'=>'no_overlapping_complete_hour']); }
+        $fingerprint = hash('sha256', $this->json([
+            'kind'=>'thermal-context-v1','years'=>$years,'archive'=>$archive,
+            'roles'=>array_intersect_key($groups, array_flip($roles)),
+            'plausibility'=>$rules,
+            'filter'=>$this->ReadPropertyBoolean('EnableQualityFiltering'),
+            'installation'=>$epoch
+        ]));
+        try { $state = $this->readSmallCheckpoint('ThermalCheckpoint'); }
+        catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'thermal_checkpoint_unreadable',
+                'message'=>$e->getMessage(),'note'=>'Kein automatisches Zurücksetzen. Originalarchiv unverändert.']);
+        }
+        if ($state === null) { $state = SEMThermalContext::begin($fingerprint, $from, $now, $epoch['timestamp']); }
+        if (($state['fingerprint'] ?? '') !== $fingerprint) {
+            return $this->json(['status'=>'unavailable','reason'=>'thermal_configuration_changed_reset_required',
+                'note'=>'Nur Wärmepumpen-Kontext zurücksetzen; das aktive Verbrauchs-Lernmodell bleibt erhalten.']);
+        }
+        if ((int)$state['nextTs'] >= (int)$state['endTs']) {
+            return $this->GetThermalProfile();
+        }
+        $start = (int)$state['nextTs'];
+        $end = min((int)$state['endTs'], $start + max(1,min(14,$this->ReadPropertyInteger('ThermalChunkDays'))) * 86400);
+        $hourly = [];
+        foreach ($roles as $role) {
+            $chosen = [];
+            $rule = SEMArchivePlausibility::ruleFor($role, $rules);
+            foreach ($sources[$role] as $def) {
+                $lo = max($start, (int)$def['fromTs'], (int)$def['firstArchiveTs']);
+                $hi = min($end, (int)$def['toTs'], (int)$def['lastArchiveTs'] + 3600);
+                if ($lo >= $hi) { continue; }
+                try {
+                    $records = AC_GetAggregatedValues($archive, (int)$def['id'], 0, $lo, $hi - 1, 0);
+                } catch (Throwable $e) {
+                    return $this->json(['status'=>'error','reason'=>'thermal_archive_read_failed',
+                        'role'=>$role,'variableId'=>$def['id'],'message'=>$e->getMessage(),
+                        'note'=>'Zwischenstand wurde nicht überschrieben.']);
+                }
+                if (!is_array($records)) {
+                    return $this->json(['status'=>'error','reason'=>'thermal_archive_response_invalid','role'=>$role]);
+                }
+                foreach ($records as $record) {
+                    $ts = (int)($record['TimeStamp'] ?? 0);
+                    if ($ts < $lo || $ts >= $hi || $ts < $start || $ts >= $end
+                        || isset($chosen[$ts]) || !is_numeric($record['Avg'] ?? null)) { continue; }
+                    $factor = (float)$def['scale'];
+                    $value = (float)$record['Avg'] * $factor;
+                    if (!is_finite($value)) { continue; }
+                    if ($this->ReadPropertyBoolean('EnableQualityFiltering')
+                        && SEMArchivePlausibility::aggregateIssue($record,$value,$factor,$rule,null,null) !== null) {
+                        continue;
+                    }
+                    $chosen[$ts] = $value;
+                }
+            }
+            $hourly[$role] = $chosen;
+        }
+        // Missing hours remain missing, never zero-filled. Retain the last
+        // hot-water reading across chunk boundaries ONLY if exactly 1h apart.
+        for ($ts=$start; $ts<$end; $ts+=3600) {
+            $row = [];
+            foreach ($roles as $role) {
+                $row[$role] = $hourly[$role][$ts] ?? null;
+            }
+            SEMThermalContext::addHour($state, $ts, $row);
+        }
+        $state['nextTs'] = $end;
+        ++$state['chunks'];
+        try { $this->writeSmallCheckpoint('ThermalCheckpoint', $state); }
+        catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'thermal_checkpoint_write_failed',
+                'message'=>$e->getMessage(),'note'=>'Letzter gespeicherter Zwischenstand bleibt erhalten.']);
+        }
+        $result = SEMThermalContext::report($state);
+        $this->SetValue('ThermalStatus', $result['status']);
+        $this->SetValue('ThermalProgressTs', $end);
+        $this->SetValue('ThermalProgressPercent', round(100.0 * ($end - $state['startTs']) /
+            max(1, $state['endTs'] - $state['startTs']), 2));
+        $this->pushDashboardState();
+        return $this->json(['status'=>$result['status'],'processedUntil'=>$end,
+            'targetEnd'=>$state['endTs'],'chunks'=>$state['chunks'],
+            'pairedHouseOutsideHours'=>$result['pairedHouseOutsideHours'],
+            'normalizedHouseHours'=>$result['normalizedHouseHours'],
+            'heatingSignalHours'=>$result['heatingSignalHours'],
+            'dhwRiseHours'=>$result['dhwRiseHours'],
+            'estimatedHeatingContextDifferenceW'=>$result['estimatedHeatingContextDifferenceW'],
+            'note'=>'Nur Diagnostik, kein automatisch hinzuaddierter Waermepumpenstrom.']);
+    }
+
+    public function GetThermalProfile(): string
+    {
+        try { $state = $this->readSmallCheckpoint('ThermalCheckpoint'); }
+        catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'thermal_checkpoint_unreadable','message'=>$e->getMessage()]);
+        }
+        return $this->json($state === null ? ['status'=>'not_started'] : SEMThermalContext::report($state));
+    }
+
+    public function ResetThermalAnalysis(): string
+    {
+        $this->WriteAttributeString('ThermalCheckpointCurrent', '');
+        $this->WriteAttributeString('ThermalCheckpointBackup', '');
+        $this->SetValue('ThermalStatus', 'zurückgesetzt');
+        $this->SetValue('ThermalProgressTs', 0);
+        $this->SetValue('ThermalProgressPercent', 0.0);
+        $this->pushDashboardState();
+        return $this->json(['status'=>'reset',
+            'note'=>'Nur thermische Kontextanalyse zurückgesetzt; vollständiges Verbrauchsmodell und Archiv bleiben erhalten.']);
+    }
+
+    /**
+     * Two persistent copies. The last confirmed state is retained before each
+     * new write, and a corrupt latest checkpoint falls back by ONE step.
+     * A nonempty but unreadable pair NEVER silently resets analysis.
+     */
+    private function readSmallCheckpoint(string $base): ?array
+    {
+        $latest = $this->ReadAttributeString($base . 'Current');
+        $backup = $this->ReadAttributeString($base . 'Backup');
+        if ($latest === '' && $backup === '') { return null; }
+        $errors = [];
+        foreach (['current'=>$latest,'backup'=>$backup] as $name=>$wire) {
+            if ($wire === '') { continue; }
+            try {
+                $state = SEMArchiveStateCodec::decode($wire);
+                if (is_array($state) && isset($state['fingerprint'],$state['nextTs'],$state['endTs'])
+                    && (int)$state['nextTs'] <= (int)$state['endTs']) {
+                    return $state;
+                }
+                $errors[] = $name . ': Zeitachsenfelder fehlen';
+            } catch (Throwable $e) { $errors[] = $name . ': ' . $e->getMessage(); }
+        }
+        throw new RuntimeException('Kein intakter persistenter Zwischenstand: ' . implode('; ', $errors));
+    }
+
+    private function writeSmallCheckpoint(string $base, array $state): void
+    {
+        $wire = SEMArchiveStateCodec::encode($state);
+        $old = $this->ReadAttributeString($base . 'Current');
+        if ($old !== '') {
+            // Do not destroy the valid backup after a restart recovered from
+            // a corrupt latest checkpoint. Only back up VERIFIED state data.
+            $oldValid = false;
+            try {
+                $previous = SEMArchiveStateCodec::decode($old);
+                $oldValid = is_array($previous) && isset($previous['fingerprint'], $previous['nextTs']);
+            } catch (Throwable $ignored) { $oldValid = false; }
+            if ($oldValid) {
+                $this->WriteAttributeString($base . 'Backup', $old);
+                if ($this->ReadAttributeString($base . 'Backup') !== $old) {
+                    throw new RuntimeException('Checkpoint-Sicherung ' . $base . ' fehlgeschlagen');
+                }
+            }
+        }
+        $this->WriteAttributeString($base . 'Current', $wire);
+        if ($this->ReadAttributeString($base . 'Current') !== $wire) {
+            throw new RuntimeException('Checkpoint ' . $base . ' nicht vollständig gespeichert');
+        }
+        $decoded = SEMArchiveStateCodec::decode($wire);
+        if (!is_array($decoded) || (int)$decoded['nextTs'] !== (int)$state['nextTs']
+            || (string)$decoded['fingerprint'] !== (string)$state['fingerprint']) {
+            throw new RuntimeException('Checkpoint ' . $base . ' Verifikation fehlgeschlagen');
+        }
     }
 
     /**
@@ -1168,7 +1432,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         ];
         $maxAgeSeconds = max(2, min(240, $this->ReadPropertyInteger('ApplianceSampleMaxAgeMinutes'))) * 60;
         $rawCap = max(100, min(9500, $this->ReadPropertyInteger('ApplianceRawCapPerStep')));
-        $stepHours = max(1, min(24, $this->ReadPropertyInteger('ApplianceChunkHours')));
+        $stepHours = max(1, min(72, $this->ReadPropertyInteger('ApplianceChunkHours')));
         $fingerprint = hash('sha256', $this->json([
             'model' => 'appliance-raw-v1', 'archive' => $archive,
             'years' => $this->ReadPropertyInteger('HistoryYears'),
@@ -1178,7 +1442,15 @@ class EnergyAnalyzer extends IPSModuleStrict
         $now = time();
         $windowStart = strtotime('-' . max(1, min(10, $this->ReadPropertyInteger('HistoryYears'))) . ' years', $now);
         if ($windowStart === false) { return $this->json(['status' => 'unavailable', 'reason' => 'invalid_start_date']); }
-        $state = json_decode($this->GetBuffer('ApplianceState'), true);
+        try { $state = $this->readSmallCheckpoint('ApplianceCheckpoint'); }
+        catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'appliance_checkpoint_unreadable',
+                'message'=>$e->getMessage(), 'note'=>'Keine automatische Neuinitialisierung.']);
+        }
+        if ($state === null) {
+            $legacy = json_decode($this->GetBuffer('ApplianceState'), true);
+            if (is_array($legacy)) { $state = $legacy; }
+        }
         if (!is_array($state)) {
             $firstTs = intdiv(max((int)$windowStart, $earliest), 3600) * 3600;
             $state = [
@@ -1235,7 +1507,12 @@ class EnergyAnalyzer extends IPSModuleStrict
         $state['rawSamples'] += $stepRaw;
         $state['detectors'] = $newDetectors;
         $state['stats'] = $newStats;
-        $this->SetBuffer('ApplianceState', $this->json($state));
+        try { $this->writeSmallCheckpoint('ApplianceCheckpoint', $state); }
+        catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'appliance_checkpoint_write_failed',
+                'message'=>$e->getMessage(),'note'=>'Vorheriger kompletter Analyseschritt bleibt vorhanden.']);
+        }
+        $this->SetBuffer('ApplianceState', '');
         $status = $until >= $state['endTs'] ? 'completed' : 'partial';
         $summary = [
             'status' => $status, 'processedUntil' => $until, 'targetEnd' => $state['endTs'],
@@ -1333,7 +1610,10 @@ class EnergyAnalyzer extends IPSModuleStrict
 
     public function GetApplianceProfile(): string
     {
-        $state = json_decode($this->GetBuffer('ApplianceState'), true);
+        try { $state = $this->readSmallCheckpoint('ApplianceCheckpoint'); }
+        catch (Throwable $e) { return $this->json(['status'=>'error', 'reason'=>'appliance_checkpoint_unreadable',
+            'message'=>$e->getMessage()]); }
+        if ($state === null) { $state = json_decode($this->GetBuffer('ApplianceState'), true); }
         if (!is_array($state)) { return $this->json(['status' => 'not_started']); }
         return $this->json([
             'schemaVersion' => 1,
@@ -1343,13 +1623,15 @@ class EnergyAnalyzer extends IPSModuleStrict
             'rawSamplesRead' => $state['rawSamples'],
             'washer' => SEMApplianceCycles::report($state['stats']['WasherPower']),
             'dryer' => SEMApplianceCycles::report($state['stats']['DryerPower']),
-            'note' => 'Programmerkennung rein statistisch, mittlere kWh, Dauer und 15-Minuten-Lastform. Keine automatischen Waschzeit-Vorschlaege in dieser Version.'
+            'note' => 'Programmerkennung rein statistisch, mittlere kWh, Dauer und 15-Minuten-Lastform. Ergebnisse dauerhaft gesichert, noch keine automatische Lastverschiebung.'
         ]);
     }
 
     public function ResetApplianceAnalysis(): string
     {
         $this->SetBuffer('ApplianceState', '');
+        $this->WriteAttributeString('ApplianceCheckpointCurrent', '');
+        $this->WriteAttributeString('ApplianceCheckpointBackup', '');
         $this->SetValue('ApplianceStatus', 'zurückgesetzt');
         $this->SetValue('ApplianceSummary', '{}');
         return $this->json(['status' => 'reset', 'note' => 'Nur erlernte Wasch-/Trockengänge zurückgesetzt; Archiv und allgemeine Verbrauchsprofile unverändert.']);
@@ -1772,7 +2054,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     {
         $archive = $this->archive();
         if ($archive <= 0 || !function_exists('AC_SetLoggingStatus')) { return; }
-        foreach (['ArchiveProgressTs', 'ArchiveProgressPercent', 'ArchiveProgressChunks'] as $ident) {
+        foreach (['ArchiveProgressTs', 'ArchiveProgressPercent', 'ArchiveProgressChunks', 'ThermalProgressTs', 'ThermalProgressPercent'] as $ident) {
             try {
                 $id = $this->GetIDForIdent($ident);
                 if ($id > 0 && !AC_GetLoggingStatus($archive, $id)) {

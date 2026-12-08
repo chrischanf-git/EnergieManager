@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.3.5 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.3.7 for IP-Symcon 9.1.
  * Read-only planning module. Dashboard actions affect only module settings and analysis.
  */
 require_once __DIR__ . '/../libs/VisualDashboard.php';
@@ -128,7 +128,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.5 – Auswertung, Prognosevergleich und Empfehlungen, KEINE Steuerung.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.7 – Auswertung, lernende Prognose und Qualitätsvergleich. Wasch-/Wärmepumpenempfehlungen in Vorbereitung; KEINE Gerätesteuerung.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -1242,6 +1242,11 @@ class EnergyManager extends IPSModuleStrict
             'batteryCapacityKWh' => $capacity, 'batteryMaxChargeW' => $maxBatteryW,
             'storageConfigured' => $storageConfigured,
             'weatherTrainingSamples' => count($outdoorHistory), 'hotWaterTrainingSamples' => count($hotWaterHistory), 'flowTrainingSamples' => count($flowHistory),
+            // Legacy "TrainingSamples" keys are ONLY the short-term fallback
+            // window, not the multi-year Analyzer training size. Keep the keys
+            // for existing dashboards and explain this separately.
+            'shortTermFallbackHistoryDays' => max(2,min(90,$this->ReadPropertyInteger('HistoryDays'))),
+            'shortTermFallbackNote' => 'Diese drei TrainingSamples-Zaehler betreffen nur den kurzfristigen Archiv-Fallback. Das mehrjaehrige Analyzer-Lernmodell ist separat unter analyzer.trainedHouseHours sichtbar.',
             'flowC' => $this->numberValue($this->ReadPropertyInteger('FlowTemperatureVariable'), $this->ReadPropertyFloat('FlowTemperatureScale')),
             'returnC' => $this->numberValue($this->ReadPropertyInteger('ReturnTemperatureVariable'), $this->ReadPropertyFloat('ReturnTemperatureScale')),
             'batterySoc' => $batterySoc, 'batteryPlanningEnabled' => $storageEnabled, 'noStationaryStorageConfirmed' => $noStorage,
