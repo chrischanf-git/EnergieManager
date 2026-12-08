@@ -166,7 +166,10 @@ final class SEMThermalContext
             'targetEnd' => $s['endTs'], 'chunks' => $s['chunks'],
             'pairedHouseOutsideHours' => $s['pairedHouseOutsideHours'],
             'normalizedHouseHours' => $s['normalizedHouseHours'],
-            'applianceExcludedHours' => $s['applianceExcludedHours'],
+            'applianceExcludedHours' => $s['applianceExcludedHours'], // Legacy alias (NOT cycles or hours excluded)
+            'applianceSeparatedHours' => $s['applianceExcludedHours'], // Both powers available, subtracted from hour
+            'applianceCoveragePercent' => ($s['normalizedHouseHours'] ?? 0) > 0
+                ? round(100.0 * $s['applianceExcludedHours'] / $s['normalizedHouseHours'], 1) : 0.0,
             'unpairedWallboxHours' => $s['unpairedWallboxHours'],
             'flowReturnHours' => $s['flowReturnHours'],
             'heatingSignalHours' => $s['heatingSignalHours'],
@@ -179,7 +182,7 @@ final class SEMThermalContext
             'estimatedHeatingContextDifferenceW' => $contrast,
             'estimatedContextSign' => $contrast === null ? 'unavailable' : ($contrast >= 0 ? 'positive' : 'negative'),
             'outsideBands' => $bands, 'matchedGroups' => array_slice($details, 0, 64),
-            'note' => 'Statistischer Unterschied bei vergleichbarer Aussentemperatur/Tageszeit, KEINE gemessene Waermepumpenleistung. Heizsignal: Vorlauf >= 27 C und Vorlauf-Ruecklauf >= 2.5 K, bei <= 15 C aussen. Kein Signal: Differenz <= 0.8 K. WW-Signal: Anstieg >= 1.5 K je aufeinanderfolgender Stunde. Optionaler Bedarf: Ist >= 3 K unter gleichzeitig aufgezeichnetem Soll. Nur wenn Wallbox getrennt UND beide Geraeteleistungen vorhanden sind, wird ein Strom-Kontrast berechnet. Noch KEIN automatischer Zuschlag in SEM_GetForecast().'
+            'note' => 'applianceExcludedHours ist historisch missverstaendlich benannt: es sind Stunden mit BEIDEN verfuegbaren Geraetemessungen (Bereinigung moeglich), nicht Stunden mit laufenden Programmen und nicht verworfene Stunden. Statistischer Unterschied bei vergleichbarer Aussentemperatur/Tageszeit, KEINE gemessene Waermepumpenleistung. Heizsignal: Vorlauf >= 27 C und Vorlauf-Ruecklauf >= 2.5 K, bei <= 15 C aussen. Kein Signal: Differenz <= 0.8 K. WW-Signal: Anstieg >= 1.5 K je aufeinanderfolgender Stunde. Optionaler Bedarf: Ist >= 3 K unter gleichzeitig aufgezeichnetem Soll. Nur wenn Wallbox getrennt UND beide Geraeteleistungen vorhanden sind, wird ein Strom-Kontrast berechnet. Noch KEIN automatischer Zuschlag in SEM_GetForecast().'
         ];
     }
 }

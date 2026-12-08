@@ -84,5 +84,21 @@ $settings=SEMVisualDashboard::saveConfiguration(9500,'analyzer',$m->GetConfigura
     'revision'=>$settingsRev,'changes'=>['AdditionalArchivedSources'=>$extra]
 ]);
 assert($settings['needsReset']===true);
+// v0.3.9: larger archive chunks and shorter intervals may NOT suggest a reset
+// of a successfully completed, persistent multi-year learning model.
+$nextRevision=hash('sha256',IPS_GetConfiguration(9500));
+$schedule=SEMVisualDashboard::saveConfiguration(9500,'analyzer',$m->GetConfigurationForm(),[
+    'revision'=>$nextRevision,'changes'=>['ChunkDays'=>60,'ThermalChunkDays'=>60,
+        'ApplianceChunkHours'=>168,'HeatCycleChunkHours'=>168,'UpdateMinutes'=>1,
+        'ThermalUpdateMinutes'=>1,'ApplianceUpdateMinutes'=>1,'HeatCycleUpdateMinutes'=>1]
+]);
+assert($schedule['status']==='ok' && $schedule['needsReset']===false);
+assert($m->props()['ChunkDays']===60 && $m->props()['HeatCycleChunkHours']===168);
+$counterSettings=SEMVisualDashboard::saveConfiguration(9500,'analyzer',$m->GetConfigurationForm(),[
+    'revision'=>hash('sha256',IPS_GetConfiguration(9500)),
+    'changes'=>['HeatPumpHoursScale'=>0.016667]
+]);
+assert($counterSettings['needsReset']===true);
+assert(str_contains($counterSettings['note'],'5-Minuten-Heizzyklusanalyse'));
 $m->ResetLinkedAnalysis();assert(json_decode($m->GetLinkedProfile(),true)['status']==='not_started');
 echo "PASS: complete analyzer fields, linked weather/house history, secondary priority, UI list/save/reset\n";

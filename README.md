@@ -1,3 +1,23 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.9
+
+**Neu: Kurze Heiz- und Warmwasserzyklen erkennen.** Der EnergyAnalyzer bietet eine **separate, persistente 5-Minuten-Rohdatenanalyse** von Vorlauf-/Rücklauf- und Warmwassertemperaturen. Sie berücksichtigt die beobachteten etwa +10 K Vorlaufanstieg bei Heizen, etwa +20 K bei Warmwasser sowie die 4-K-Warmwasser-Hysterese als unterstützendes Signal. Ein optionaler Float-**Betriebsstunden-ZÄHLER** wird nur per **Zählerstandsdifferenz** ausgewertet, nicht als Ein/Aus-Status. Unsichere Ereignisse bleiben ausdrücklich als Indikatoren gekennzeichnet. Die bestehenden historischen Haus- und Stundenkontextmodelle werden **nicht** verändert; kein Heizungsstrom-Aufschlag und keine Gerätesteuerung.
+
+**Größere Analysefenster und kürzere Abstände:** Hauptarchiv bis 90 Tage/Schritt, Heizungs-Stundenkontext bis 90 Tage/Schritt, Wasch-/Trockner-Rohdaten bis 168 Stunden/Schritt und neue Heizzyklen bis 168 Stunden/Schritt. Autoanalyse ab 1 Minute (empfohlen für SymBox zunächst mindestens 5 Minuten). Historischer Gesamtzeitraum bis 15 Jahre. **Alle Standardwerte und deaktivierten Automatik-Schalter bleiben unverändert**, um ältere Installationen nicht zu überlasten. Rohdaten-Schrittlimit verhindert unbemerkte Archivkappung. Änderungen nur der Schrittgröße/des Timers erfordern **keinen** Reset.
+
+**Update von v0.3.8:** Repo aktualisieren, vorhandene Analyzer- und Manager-Instanzen unverändert lassen. **Keine** Hauptanalyse und **keine** abgeschlossene Heizungs-Stundenanalyse zurücksetzen. Die neue 5-Minuten-Analyse unter EnergyAnalyzer → Werkzeuge starten, dann unter „Diagramme & Ergebnisse“ ihre eigenen Werte und ihren Fortschritt ansehen. Die Betriebsstundenvariable zunächst als `HeatPumpHoursVariable` unter Einstellungen zuordnen, nur wenn sie archiviert wird. Die `SEM_GetForecast()`-Schnittstelle (SmartCharge v1) bleibt unverändert. **Ausführliche Hinweise:** [`docs/v0.3.9-heat-cycles.md`](docs/v0.3.9-heat-cycles.md).
+
+---
+
+# Symcon EnergyManager / EnergyAnalyzer 0.3.8
+
+**Neu: Erste unverbindliche PV-Startzeitfenster fuer Waschmaschine und Trockner.** Die bereits aus dem Archiv gelernten 15-Minuten-Lastformen werden mit der **vorhandenen**, bereits um Haushalt/Speicher/Sicherheitsmarge bereinigten SEM-Flexibilitaetsprognose verglichen. Empfohlen werden nur komplett durch gueltige Prognosestunden abgedeckte, mindestens 30 Minuten in der Zukunft liegende Zeitfenster und nur nach genuegend erkannten Geraeteprogrammen. Jede Maschine wird separat bewertet; keine doppelte Verbrauchsaddition, keine Steuerbefehle und keine verbindliche Netzbezugs-/Kostenschätzung.
+
+Die Heizungs-Kontextdiagnose aus 0.3.7 wurde nach deiner abgeschlossenen Analyse klarer beschriftet: `applianceExcludedHours` bedeutet **Stunden mit gleichzeitig vorhandenen beiden Geraetemesswerten**, nicht so viele Wasch- oder Trockengänge. Neues Alias `applianceSeparatedHours` und `applianceCoveragePercent` koennen aus dem vorhandenen Checkpoint berechnet werden. **Kein Reset erforderlich!** Der statistische Heiz-Kontextunterschied von rund 923 W ist keine Verdichterleistungsmessung und wird **nicht** einfach zum Forecast addiert.
+
+**Update von 0.3.7:** GitHub-Paket an Repository-Root uebernehmen, Modulbibliothek aktualisieren, vorhandene Instanzen beibehalten, **keine Analyse zuruecksetzen**. Wenn die Wasch-/Trockner-Rohdatenanalyse noch keine mindestens fuenf Programme je Geraet erkannt hat, unter EnergyAnalyzer / Werkzeuge stueckweise fortsetzen. EnergyManager / Werkzeuge / "PV-Startzeitfenster ... neu berechnen" aufrufen. In der Kachel "Diagramme & Ergebnisse" findest du danach bis zu drei Vorschlaege pro Geraet. `SEM_GetForecast()` (SmartCharge v1) und die regulaere Haus-/Wetterprognose bleiben unveraendert. Mehr: [`docs/v0.3.8-appliance-start-times.md`](docs/v0.3.8-appliance-start-times.md).
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.7
 
 **Neu:** Getrennte, dauerhafte Analyse von Wärmepumpen-/Warmwasser-**Indikatoren** anhand zeitgleicher Haus-, Wetter-, Vor-/Rücklauf- und WW-Archivstunden. Eigene HTML-Kachel-Anzeige mit Wärme-Statistiken und Fortschritt; wahlweise 14-Tage-Schritte und optionales automatisches Fortsetzen. Wasch-/Trockner-**Programmprofile** überleben dank persistenter Checkpoints Symcon-Neustarts; 15-Minuten-Lastformen und letzte Programme werden grafisch angezeigt. Das EnergyManager-Dashboard zeigt zusätzlich Prognose-RMSE, PV-Prognose gegen PV-Ist sowie die Lernmodell-Gegenprobe je 1/6/24 Stunden Vorlauf.

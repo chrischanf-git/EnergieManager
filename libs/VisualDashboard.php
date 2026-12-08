@@ -58,7 +58,7 @@ final class SEMVisualDashboard
                 if ($name === '') { continue; }
                 $targetSection = $section;
                 if ($kind === 'analyzer') {
-                    if (preg_match('/^(HousePower|WallboxPower|GridPower|WasherPower|DryerPower|PvPower|OutsideC|HotWaterC|HotWaterTargetC|FlowC|ReturnC|BydSoc|BydPower|EcoSoc|EcoPower)(Variable|Scale)$/', $name)) {
+                    if (preg_match('/^(HousePower|WallboxPower|GridPower|WasherPower|DryerPower|PvPower|OutsideC|HotWaterC|HotWaterTargetC|FlowC|ReturnC|BydSoc|BydPower|EcoSoc|EcoPower|HeatPumpHours)(Variable|Scale)$/', $name)) {
                         $targetSection = -1;
                         foreach ($sections as $index => $existing) {
                             if ($existing['title'] === 'Messquellen aus dem Archiv') { $targetSection = $index; break; }
@@ -78,6 +78,12 @@ final class SEMVisualDashboard
                             if ($existing['title'] === 'Plausibilitätsprüfung') { $targetSection = $index; break; }
                         }
                         if ($targetSection === -1) { $targetSection = $makeSection('Plausibilitätsprüfung'); }
+                    } elseif (str_starts_with($name, 'HeatCycle') || $name === 'AutoContinueHeatCycles') {
+                        $targetSection = -1;
+                        foreach ($sections as $index => $existing) {
+                            if ($existing['title'] === 'Wärmepumpen-Zyklenanalyse') { $targetSection = $index; break; }
+                        }
+                        if ($targetSection === -1) { $targetSection = $makeSection('Wärmepumpen-Zyklenanalyse'); }
                     } elseif (str_starts_with($name, 'Appliance') || str_starts_with($name, 'AutoContinueAppliances') ||
                         in_array($name, ['WasherStartW','DryerStartW'], true)) {
                         $targetSection = -1;
@@ -214,14 +220,33 @@ final class SEMVisualDashboard
                 if ($perRole[$role] > 8) { throw new InvalidArgumentException('Mehr als 8 Zusatz-IDs für ' . $role); }
             }
         }
+        // Performance and timer settings do not change statistics already
+        // learned. Never tell the user to reset years of archive progress just
+        // because the next chunk size or the timer interval was adjusted.
+        $scheduleOnly = [
+            'ChunkDays','UpdateMinutes','ThermalChunkDays','ThermalUpdateMinutes',
+            'ApplianceChunkHours','ApplianceUpdateMinutes','ApplianceRawCapPerStep',
+            'HeatCycleChunkHours','HeatCycleRawCapPerStep','HeatCycleUpdateMinutes',
+            'AutoContinue','AutoContinueThermal','AutoContinueAppliances',
+            'AutoContinueHeatCycles','ArchiveProgressLogging'
+        ];
+        $resetRelevant = $kind === 'analyzer' && count(array_diff(array_keys($changed), $scheduleOnly)) > 0;
+        $heatCycleOnly = $resetRelevant && count(array_filter(array_keys($changed),
+            static fn(string $name): bool => !(str_starts_with($name,'HeatCycle')
+                || str_starts_with($name,'HeatPumpHours')
+                || in_array($name,$scheduleOnly,true)))) === 0;
         foreach ($changed as $name => $after) { IPS_SetProperty($instanceId, $name, $after); }
         if ($changed !== []) { IPS_ApplyChanges($instanceId); }
         return [
             'status' => 'ok', 'changed' => array_keys($changed),
-            'needsReset' => $kind === 'analyzer' && $changed !== [],
-            'note' => $kind === 'analyzer' && $changed !== []
-                ? 'Bei Änderungen an Archivquellen, Zeiträumen oder Plausibilitätsgrenzen die betroffene Analyse zurücksetzen.'
-                : 'Einstellungen gespeichert. Bei geänderten Prognosequellen bitte neu berechnen.'
+            'needsReset' => $resetRelevant,
+            'note' => !$resetRelevant && $kind === 'analyzer'
+                ? 'Analyse-Intervalle, Schrittgroessen oder automatische Fortsetzung aktualisiert. KEIN Analyse-Reset erforderlich.'
+                : ($heatCycleOnly
+                    ? 'Nur die neue 5-Minuten-Heizzyklusanalyse bei der naechsten Auswertung zuruecksetzen. Hauptanalyse und Heizungs-Stundenkontext behalten.'
+                    : ($resetRelevant
+                        ? 'Bei geaenderten Archivquellen, Analysezeitraeumen oder Modellregeln die BETROFFENE Analyse bewusst zuruecksetzen.'
+                        : 'Einstellungen gespeichert. Bei geaenderten Prognosequellen bitte neu berechnen.'))
         ];
     }
 

@@ -3,12 +3,13 @@
 declare(strict_types=1);
 
 /**
- * Symcon EnergyManager 0.3.7 for IP-Symcon 9.1.
+ * Symcon EnergyManager 0.3.8 for IP-Symcon 9.1.
  * Read-only planning module. Dashboard actions affect only module settings and analysis.
  */
 require_once __DIR__ . '/../libs/VisualDashboard.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
 require_once __DIR__ . '/../libs/ForecastQuality.php';
+require_once __DIR__ . '/../libs/ApplianceRecommendations.php';
 
 class EnergyManager extends IPSModuleStrict
 {
@@ -27,6 +28,8 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyBoolean('QualityTrackingEnabled', true);
         $this->RegisterPropertyInteger('QualityRetentionDays', 21);
         $this->RegisterPropertyInteger('QualityArchiveDelayMinutes', 20);
+        $this->RegisterPropertyInteger('RecommendationMinCycles', 5);
+        $this->RegisterPropertyFloat('RecommendationExtraReserveW', 100.0);
         foreach (SEMForecastQuality::LEADS as $lead) {
             $this->RegisterAttributeString('QualityHistory' . $lead . 'h', '');
         }
@@ -112,6 +115,7 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterVariableString('ForecastSnapshot', 'Stundenprognose (JSON)', '', 30);
         $this->RegisterVariableString('CurrentPowerSnapshot', 'Aktuelle Haus-, Netz- und Geräteleistungen (JSON)', '', 40);
         $this->RegisterVariableString('ForecastQualityReport', 'Prognosequalität (JSON, archivierte Istwerte)', '', 50);
+        $this->RegisterVariableString('ApplianceRecommendations', 'Wasch- und Trockner-PV-Startfenster (nur Empfehlung, JSON)', '', 60);
     }
 
     public function ApplyChanges(): void
@@ -128,7 +132,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.7 – Auswertung, lernende Prognose und Qualitätsvergleich. Wasch-/Wärmepumpenempfehlungen in Vorbereitung; KEINE Gerätesteuerung.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.8 – Auswertung, lernende Prognose und unverbindliche PV-Startzeitfenster. Wasch-/Wärmepumpenempfehlungen in Vorbereitung; KEINE Gerätesteuerung.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -262,6 +266,12 @@ class EnergyManager extends IPSModuleStrict
             ['type' => 'Label', 'caption' => 'PV-Istvergleich benötigt eine archivierte PV-Istleistungsvariable (optional bei dir ID 26684). Haus-Istvergleich bei Modus MIT Wallbox nur, wenn die tatsächliche Wallbox-Leistung ebenfalls passend archiviert ist. Fehlen Werte, wird keine fiktive Null angenommen. Die Prüfung verändert weder Archiv noch Wallbox.'],
             ['type' => 'Label', 'caption' => 'Unter Werkzeuge: Qualität anzeigen, Stunden jetzt vergleichen und NUR diese Qualitäts-Historie bewusst zurücksetzen. Der historische EnergyAnalyzer-Lernfortschritt bleibt dabei erhalten.']
         ]];
+        $elements[] = ['type' => 'ExpansionPanel', 'caption' => '10. PV-Startzeitfenster fuer Waschmaschine und Trockner', 'items' => [
+            ['type' => 'Label', 'caption' => 'Rein lesende Empfehlung: vergleicht vorhandene 15-Minuten-Programmprofile des EnergyAnalyzers mit bereits prognostiziertem freiem PV-Budget. Beide Geraete werden einzeln bewertet, NICHT gleichzeitig reserviert oder geschaltet. Verfuegbare PV kann ausserdem durch SmartCharge belegt werden. Eine fehlende Prognose ergibt KEINE erfundene Empfehlung.'],
+            ['type' => 'NumberSpinner', 'name' => 'RecommendationMinCycles', 'caption' => 'Mindestens erkannte Programme je Geraet (3 bis 200)', 'minimum' => 3, 'maximum' => 200],
+            ['type' => 'NumberSpinner', 'name' => 'RecommendationExtraReserveW', 'caption' => 'Zusaetzlicher Puffer gegenueber dem SEM-PV-Budget (W)', 'minimum' => 0, 'maximum' => 3000, 'digits' => 0],
+            ['type' => 'Label', 'caption' => 'Die aus dem Hausprofil gelernte gelegentliche Wasch-/Trocknerlast ist bereits Teil des Haushaltsgrundverbrauchs; der Vergleich ist daher zunaechst konservativ. Das Ergebnis ist weder eine Stromkosten- noch eine Netzbezugszusage.']
+        ]];
         $actions = [
             ['type' => 'Button', 'caption' => 'Quellenvorschläge anzeigen (ohne Änderungen)', 'onClick' => 'echo SEM_Discover($id);'],
             ['type' => 'Button', 'caption' => 'Gefundene Standardquellen JETZT übernehmen (Bestätigung)', 'onClick' => 'echo SEM_AdoptSuggestions($id);'],
@@ -270,6 +280,7 @@ class EnergyManager extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Lernmodell-Status anzeigen', 'onClick' => 'echo SEM_GetAnalyzerStatus($id);'],
             ['type' => 'Button', 'caption' => 'Prognosequalität anzeigen (ohne neue Archivabfrage)', 'onClick' => 'echo SEM_GetForecastQualityReport($id);'],
             ['type' => 'Button', 'caption' => 'Abgeschlossene Stunden jetzt vergleichen', 'onClick' => 'echo SEM_EvaluateForecastQuality($id);'],
+            ['type' => 'Button', 'caption' => 'PV-Startzeitfenster fuer Waschmaschine und Trockner neu berechnen', 'onClick' => 'echo SEM_UpdateApplianceRecommendations($id);'],
             ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEM_GetDashboardTransportDiagnostics($id);']
         ];
         return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -317,6 +328,7 @@ class EnergyManager extends IPSModuleStrict
         return ['analyzer'=>$diag['analyzer'] ?? ['status'=>'not_checked'],
             'diagnostic'=>$diag, 'snapshot'=>$forecast, 'current'=>$live,
             'quality'=>$this->readQualityReportCached(),
+            'applianceRecommendations'=>$this->cachedApplianceRecommendations(),
             'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
     }
 
@@ -363,6 +375,7 @@ class EnergyManager extends IPSModuleStrict
                 'analyzerStatus' => json_decode($this->GetAnalyzerStatus(), true, 512, JSON_THROW_ON_ERROR),
                 'qualityReport' => json_decode($this->GetForecastQualityReport(), true, 512, JSON_THROW_ON_ERROR),
                 'evaluateQuality' => json_decode($this->EvaluateForecastQuality(), true, 512, JSON_THROW_ON_ERROR),
+                'applianceRecommendations' => json_decode($this->UpdateApplianceRecommendations(), true, 512, JSON_THROW_ON_ERROR),
                 'resetQuality' => ($request['confirmed'] ?? false) === true
                     ? json_decode($this->ResetForecastQuality(), true, 512, JSON_THROW_ON_ERROR)
                     : throw new InvalidArgumentException('Qualitätshistorie zurücksetzen muss bestätigt werden'),
@@ -621,6 +634,18 @@ class EnergyManager extends IPSModuleStrict
             ]));
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastStatus', (string) $snapshot['status']);
+            // Separately computed read-only programme guidance. Never block
+            // SmartCharge's unchanged forecast if appliance data is invalid.
+            try { $this->computeApplianceRecommendations($snapshot); }
+            catch (Throwable $applianceError) {
+                $report = ['status'=>'error','message'=>$applianceError->getMessage(),
+                    'note'=>'Nur unverbindliche Geraeteempfehlung betroffen; SEM-Forecast bleibt gueltig.'];
+                $this->SetBuffer('ApplianceRecommendations',$this->json($report));
+                $this->SetValue('ApplianceRecommendations',$this->json($report));
+                if (method_exists($this,'SendDebug')) {
+                    $this->SendDebug('Geraeteempfehlung',$applianceError->getMessage(),0);
+                }
+            }
             // Quality data is supplementary: failure must NEVER invalidate the
             // forecast used by SmartCharge. A warning remains available in the UI.
             if ($this->ReadPropertyBoolean('QualityTrackingEnabled')) {
@@ -642,10 +667,63 @@ class EnergyManager extends IPSModuleStrict
             $this->SetValue('ForecastStatus', 'error');
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastSnapshot', $this->json($this->unavailable('smartcharge-main', 'calculation_failed')));
+            $this->SetBuffer('ApplianceRecommendations', $this->json(['status'=>'forecast_unavailable']));
+            $this->SetValue('ApplianceRecommendations', $this->json(['status'=>'forecast_unavailable']));
             $this->SetValue('CurrentPowerSnapshot', $this->json(['measuredAt' => time(), 'status' => 'unavailable', 'reason' => 'calculation_failed']));
             $this->pushDashboardState();
             return $this->json($diag);
         }
+    }
+
+    /** Small report, built only after a forecast calculation or explicit button. */
+    private function cachedApplianceRecommendations(): array
+    {
+        $raw = $this->GetBuffer('ApplianceRecommendations');
+        if ($raw === '') {
+            // Persisted user-visible module variable survives a Symcon restart.
+            try { $raw = (string)$this->GetValue('ApplianceRecommendations'); }
+            catch (Throwable $ignored) { $raw=''; }
+        }
+        $decoded = json_decode($raw,true);
+        return is_array($decoded) ? $decoded : ['status'=>'not_calculated'];
+    }
+
+    /** Reads only analyzer's prepared cycle profile, NOT historical archive rows. */
+    private function computeApplianceRecommendations(array $forecast): array
+    {
+        $id = $this->ReadPropertyInteger('EnergyAnalyzerInstance');
+        $appliances = [];
+        if ($id > 0 && function_exists('IPS_InstanceExists') && IPS_InstanceExists($id)
+            && function_exists('SEA_GetApplianceProfile')) {
+            $decoded = json_decode(SEA_GetApplianceProfile($id), true);
+            if (is_array($decoded)) { $appliances = $decoded; }
+        }
+        $result = SEMApplianceRecommendations::build($forecast, $appliances, time(),
+            $this->ReadPropertyInteger('RecommendationMinCycles'),
+            $this->ReadPropertyFloat('RecommendationExtraReserveW'));
+        $result['analyzerInstanceId'] = $id;
+        $result['applianceAnalysisStatus'] = (string)($appliances['status'] ?? 'not_available');
+        $json = $this->json($result);
+        $this->SetBuffer('ApplianceRecommendations',$json);
+        $this->SetValue('ApplianceRecommendations',$json);
+        return $result;
+    }
+
+    public function UpdateApplianceRecommendations(): string
+    {
+        $raw = $this->GetBuffer('Snapshot');
+        $forecast = json_decode($raw,true);
+        if (!is_array($forecast)) {
+            $result = ['status'=>'forecast_unavailable',
+                'note'=>'Erst die Stundenprognose berechnen; keine Daten ausgedacht.'];
+            $this->SetBuffer('ApplianceRecommendations',$this->json($result));
+            $this->SetValue('ApplianceRecommendations',$this->json($result));
+            $this->pushDashboardState();
+            return $this->json($result);
+        }
+        $result = $this->computeApplianceRecommendations($forecast);
+        $this->pushDashboardState();
+        return $this->json($result);
     }
 
     /** Cached overview; never reads the archive or performs scoring. */
