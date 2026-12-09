@@ -1,3 +1,27 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.11
+
+**Neu: Hausleistung und Wärmeverlauf zeitlich verbinden.** Die separate, fortsetzbare
+5-Minuten-Heizzyklusanalyse verarbeitet zur vorhandenen Vorlauf-/Rücklauf- und
+Warmwasserauswertung jetzt zusätzlich den **gesamten Hausverbrauch** (NICHT den
+Netzbezug). Bekannte Verbraucher (Wallbox mit korrekter Installationsgrenze,
+Waschmaschine, Trockner) werden nur bei verfügbarer, zeitgleicher Historie abgezogen.
+Für jede Temperaturphase wird ein zeitnaher elektrischer Puls gesucht; in der
+Visualisierung werden geschätzte aktive Minuten, Zusatzleistung und kWh ausgegeben.
+Es entstehen getrennte Gruppen nach **Jahreszeit, Tageszeit und Außentemperatur**.
+Fehlende/zu alte Werte und weitere Fremdverbraucher sind ausdrücklich
+Unsicherheiten; Gesamtleistung ist KEIN Wärmepumpen-Unterzähler.
+
+**Update-Hinweis:** Ausschließlich die 5-Minuten-Heiz-/Warmwasser-**Zyklenanalyse**
+zurücksetzen, da die elektrische Statistik neue Checkpoint-Daten benötigt.
+**Hauptverbrauchsanalyse, 17.000+ gelernte Stunden, Heizungs-Stundenkontext,
+Wettermodelle, Batterie-/Geräteprofile und SmartCharge unverändert behalten.**
+Keine Änderung an `SEM_GetForecast()`, keine Gerätesteuerung, kein pauschaler
+Heizstromzuschlag. Die Rohdatenverarbeitung bleibt begrenzt (anfangs 24 h je
+Schritt empfohlen). Detaillierte Dokumentation:
+[`docs/v0.3.11-electro-thermal-analysis.md`](docs/v0.3.11-electro-thermal-analysis.md).
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.10
 
 **Korrektur der Heiz-/WW-Zyklendiagnose nach realen Auswertungen:** Die Version 0.3.9 meldete für alle 201 bisherigen Heiz-/WW-Ereignisse Dauern über 60 Minuten, oft exakt 100 bzw. 160 Minuten. Diese Dauer war die **Temperaturspur bis zur Abkühlung**, nicht die wirkliche Verdichterlaufzeit. Version 0.3.10 trennt jetzt **Zeit bis zum schnellen Anstieg**, **thermische Spur bis zum Abkühlen** und **Qualität/Frequenz der echten Rohmessungen**. Der Betriebsstunden-Zähler zeigt eventuelle Rücksetzungen mit Zeitpunkt an. Die HTML-Kachel beschriftet die Werte eindeutig und zeigt die verwendeten Schwellenwerte.

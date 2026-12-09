@@ -346,6 +346,12 @@
             hc.append(card('WW: Messbelege hoch/mittel',fmt((heatCycles.dhw?.confidence?.high||0)+(heatCycles.dhw?.confidence?.medium||0)),'Ereignisse'));
             hc.append(card('Laufzeitzähler Δ',fmt(heatCycles.operatingHoursCounter?.measuredRuntimeHours,2),'h','Gültige Zählerstandsdifferenzen, keine exakten Start-/Stoppzeiten.'));
             hc.append(card('Unvollständige Zyklen',fmt(heatCycles.incompleteCycles),'','Datenlücke oder ungewöhnlich lange Phase.'));
+            hc.append(card('Heizen: Strom-Zusammenhang',fmt(heatCycles.heating?.electricallyCorroboratedCycles),'Zyklen','Vorlaufanstieg und zeitnaher Anstieg des bereinigten Hausverbrauchs.'));
+            hc.append(card('Heizen: Ø elektrische Phase',fmt(heatCycles.heating?.meanEstimatedElectricalDurationMinutes,1),'min geschätzt','Aus Hausleistungs-Signal mit lokalem Grundlastvergleich; keine gemessene Verdichterlaufzeit.'));
+            hc.append(card('Heizen: Ø elektrische Zusatzleistung',fmt(heatCycles.heating?.meanEstimatedElectricalPowerW,0),'W geschätzt','Andere, unbekannte Lasten können die Schätzung verfälschen.'));
+            hc.append(card('Heizen: Ø Energie pro bestätigtem Zyklus',fmt(heatCycles.heating?.meanEstimatedElectricalEnergyKWh,2),'kWh geschätzt'));
+            hc.append(card('Warmwasser: Strom-Zusammenhang',fmt(heatCycles.dhw?.electricallyCorroboratedCycles),'Zyklen'));
+            hc.append(card('Warmwasser: Ø Energie pro bestätigtem Zyklus',fmt(heatCycles.dhw?.meanEstimatedElectricalEnergyKWh,2),'kWh geschätzt'));
             box.append(hc);
             if(heatCycles.status==='not_started')
               box.append(elm('div','sem-note','Unter Werkzeuge → „Heiz-/WW-Zyklen (5 min) analysieren“ starten. Hauptanalyse bleibt unverändert.'));
@@ -354,6 +360,9 @@
             else showProgress(box,heatCycles,'Heiz-/WW-Zyklen · eigene Rohdatenanalyse');
             if(heatCycles.validFlowPoints>0){
               box.append(elm('div','sem-small','Vorlauf-Rohwert höchstens 5 min alt: '+fmt(heatCycles.flowFresh5minPercent,1)+' % der 5-min-Rasterpunkte · älter als 15 min: '+fmt(heatCycles.flowHeldOver15minPercent,1)+' % · längster vorgetragener Messwert: '+fmt(heatCycles.maxFlowHoldMinutes,0)+' min. Lange Vorträge machen kurze Heizzyklen unsicher.'));
+            }
+            if(heatCycles.electricalCoverage){
+              box.append(elm('div','sem-small','Elektrisch verwertbare 5-min-Rasterpunkte: '+fmt(heatCycles.electricalCoverage.validPercent,1)+' %. Ohne Wallbox-Aufzeichnung NACH Installation oder bei fehlenden Hauswerten werden keine elektrischen Laufzeiten erfunden. Unterschied zwischen Gesamtverbrauch und Netzbezug beachten.'));
             }
             const cfg=heatCycles.settings||{};
             if(Object.keys(cfg).length){
@@ -368,11 +377,26 @@
               }
             }else box.append(elm('div','sem-small','Noch kein archivierter Betriebsstunden-Zähler zugeordnet.'));
             if((heatCycles.recentCycles||[]).length){
-              table(box,[['time','Start'],['mode','Typ'],['ramp','Anstieg min',true],['trace','Temp.-Spur min',true],['rise','Anstieg K',true],['quality','Rohmessungen'],['need','WW-Bedarf']],
+              table(box,[['time','Start'],['mode','Typ'],['ramp','Temp.-Anstieg min',true],['trace','Temp.-Spur min',true],['electric','Elektrisch min',true],['kwh','Elektr. kWh',true],['power','Ø Mehrleistung W',true],['quality','Belegqualität']],
                 heatCycles.recentCycles.slice(0,20).map(c=>({time:date(c.startTs),mode:c.mode==='dhw'?'Warmwasser':'Heizen',
-                  ramp:fmt(c.rampMinutes,0),trace:fmt(c.temperatureTraceMinutes,0),rise:fmt(c.rapidRiseK,1),
-                  quality:({high:'gut',medium:'mittel',low:'wenig'}[c.confidence]||'–')+' ('+fmt(c.freshRawReadingsOnRamp)+')',
-                  need:c.dhwDemandAtStart?'ja':'–'})));
+                  ramp:fmt(c.rampMinutes,0),trace:fmt(c.temperatureTraceMinutes,0),
+                  electric:fmt(c.estimatedElectricalDurationMinutes,0),kwh:fmt(c.estimatedElectricalEnergyKWh,2),
+                  power:fmt(c.estimatedElectricalPowerW,0),
+                  quality:(c.electricEvidence==='electrical_correlated'?'Strom+Wärme':'Nur Wärme')+' / '+({high:'gut',medium:'mittel',low:'wenig'}[c.confidence]||'–')+(c.electricApplianceCoverageUncertain?' · Fremdlast unvollständig':'')})));
+            }
+            const electricBuckets=heatCycles.electricalPatterns||{};
+            if((electricBuckets.seasonDaypart||[]).length){
+              addSection(box,'Erkannte Heiz-/WW-Phasen nach Jahres- und Tageszeit');
+              table(box,[['group','Betriebsart / Zeitfenster'],['cycles','Zyklen',true],['meanMin','Ø elektrisch min',true],['meanKWh','Ø geschätzt kWh',true]],
+                electricBuckets.seasonDaypart.slice(0,32).map(b=>({group:b.group.replace('Fruehling','Frühling'),cycles:b.cycles,
+                meanMin:fmt(b.meanEstimatedMinutes,0),meanKWh:fmt(b.meanEstimatedKWh,2)})));
+            }
+            if((electricBuckets.outsideBand||[]).length){
+              addSection(box,'Elektrisch bestätigte Phasen nach Außentemperatur');
+              table(box,[['group','Betriebsart / ab °C'],['cycles','Zyklen',true],['meanMin','Ø elektrisch min',true],['meanKWh','Ø geschätzt kWh',true]],
+                electricBuckets.outsideBand.slice(0,32).map(b=>({group:b.group,cycles:b.cycles,
+                meanMin:fmt(b.meanEstimatedMinutes,0),meanKWh:fmt(b.meanEstimatedKWh,2)})));
+              box.append(elm('div','sem-small','Diese Muster sind Beobachtungen. Erst ausreichend viele, elektrisch bestätigte Zyklen und eine unabhängige Prognosevalidierung erlauben eine quantitative Änderung der Hausprognose.'));
             }
           }
           addSection(box,'Waschmaschine und Trockner');
@@ -429,7 +453,7 @@
         ['thermalNext','Wärmepumpen-Kontext analysieren','Einen begrenzten Archivabschnitt für Heizindikatoren, Warmwasseranstiege und zeitgleiche Hausleistung auswerten.'],
         ['thermalProfile','Heizungs-/WW-Ergebnisse anzeigen','Zeitgleiche Vorlauf-/Rücklauf-Differenzen und bereinigte Hausleistung, keine echte Verdichterleistungsmessung.'],
         ['resetThermal','Nur Wärmepumpen-Kontext zurücksetzen','Löscht ausschließlich die eigenständige Wärmekontext-Auswertung; Verbrauchslernmodell bleibt.'],
-        ['heatCyclesNext','Heiz-/WW-Zyklen (5 min) analysieren','Wertet kurze Vorlaufanstiege und den optionalen kumulativen Betriebsstunden-Zähler aus. Eigene Rohdatenanalyse, keine Modelländerung.'],
+        ['heatCyclesNext','Heiz-/WW-Zyklen (5 min) analysieren','Vergleicht Vorlaufanstiege mit bereinigtem Hausverbrauch, Jahres-/Tageszeit, Außentemperatur und optionalem Laufzeitzähler. Keine Gerätesteuerung.'],
         ['heatCyclesProfile','Heiz-/WW-Zyklen anzeigen','Zeigt erkannte Heiz-/WW-Phasen, Laufzeit-Zählerdifferenzen und Rohdatenabdeckung.'],
         ['resetHeatCycles','Nur Heiz-/WW-Zyklen zurücksetzen','Löscht ausschließlich die neue 5-Minuten-Zyklenanalyse und ihren Checkpoint.'],
         ['processAppliances','Geräte-Programme analysieren','Rohdaten für Waschmaschine und Trockner auswerten.'],['applianceProfile','Geräteanalyse anzeigen','Energie, Laufzeit und Anzahl erkannter Programme.'],['resetLinked','Wetteranalyse zurücksetzen','Nur verknüpfte Wetterstatistik löschen.'],['resetAppliances','Geräteprofile zurücksetzen','Nur erkannte Wasch-/Trockengänge löschen.'],['reset','Alle Archivprofile zurücksetzen','Historisches Lernprofil zurücksetzen; Archiv bleibt unverändert.']];

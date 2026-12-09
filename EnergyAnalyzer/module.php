@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.3.10 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.3.11 – plausible and robust multi-source archive analysis.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
@@ -84,6 +84,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterPropertyFloat('HeatCycleHeatingRiseK', 8.0);
         $this->RegisterPropertyFloat('HeatCycleDhwRiseK', 16.0);
         $this->RegisterPropertyFloat('HeatCycleDhwHysteresisK', 4.0);
+        $this->RegisterPropertyInteger('HeatCycleElectricRiseW', 900);
         $this->RegisterPropertyInteger('HeatCycleMaxCycleMinutes', 180);
         $this->RegisterPropertyInteger('HeatCycleChunkHours', 24);
         $this->RegisterPropertyInteger('HeatCycleRawCapPerStep', 8000);
@@ -158,7 +159,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.9: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.11: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 15],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (1–90; ab 30 Tagen erhöhtes Speicher-Risiko)', 'minimum' => 1, 'maximum' => 90],
@@ -228,12 +229,13 @@ class EnergyAnalyzer extends IPSModuleStrict
         $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueThermal', 'caption' => 'Wärmepumpen-Kontext automatisch archivieren / weiter analysieren (Standard AUS)'];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalChunkDays', 'caption' => 'Heizungs-/Wetter-Archiv je Schritt (Tage, maximal 90; Standard 14)', 'minimum' => 1, 'maximum' => 90];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalUpdateMinutes', 'caption' => 'Abstand zwischen zwei Heizungs-Analyseschritten (Minuten; ab 1)', 'minimum' => 1, 'maximum' => 240];
-        $elements[] = ['type' => 'Label', 'caption' => 'V0.3.10 – HEIZ-/WW-ZYKLEN: Der kurze Vorlaufanstieg (Schwellenwert erreicht) und die oft ueber 100 Minuten dauernde Temperaturspur bis zur Abkuehlung werden GETRENNT ausgewiesen. Beides sind keine gemessenen Verdichter-Ein/Aus-Zeiten. Das 5-Minuten-Raster ist aus Rohdaten interpoliert; bei grossen Messabstaenden ist die Erkennung unsicher. WW-Hysterese 4 K ist nur Zusatzsignal. Betriebsstunden sind kumulative Zaehlerstandsdifferenzen. Beim Upgrade nur die Zyklenanalyse zuruecksetzen, NICHT das Haus-Lernmodell oder den fertigen Heizungs-Stundenkontext.'];
+        $elements[] = ['type' => 'Label', 'caption' => 'V0.3.11 – HEIZ-/WW-ZYKLEN: Zusaetzlicher Zusammenhang von Hausleistungs-Puls und Vorlaufanstieg; der kurze Vorlaufanstieg (Schwellenwert erreicht) und die oft ueber 100 Minuten dauernde Temperaturspur bis zur Abkuehlung werden GETRENNT ausgewiesen. Beides sind keine gemessenen Verdichter-Ein/Aus-Zeiten. Das 5-Minuten-Raster ist aus Rohdaten interpoliert; bei grossen Messabstaenden ist die Erkennung unsicher. WW-Hysterese 4 K ist nur Zusatzsignal. Betriebsstunden sind kumulative Zaehlerstandsdifferenzen. Beim Upgrade nur die Zyklenanalyse zuruecksetzen, NICHT das Haus-Lernmodell oder den fertigen Heizungs-Stundenkontext.'];
         $elements[] = ['type' => 'SelectVariable', 'name' => 'HeatPumpHoursVariable', 'caption' => 'Optional: Wärmepumpe kumulative Betriebsstunden (Float-Zähler, archiviert)', 'validVariableTypes' => [1, 2]];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatPumpHoursScale', 'caption' => 'Betriebsstunden-Faktor: Stunden = 1; Minuten = 0,016667', 'digits' => 6, 'minimum' => 0.000001, 'maximum' => 100];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleHeatingRiseK', 'caption' => 'Heizzyklus: schneller Vorlaufanstieg (K)', 'digits' => 1, 'minimum' => 4, 'maximum' => 18];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleDhwRiseK', 'caption' => 'Warmwasserzyklus: schneller Vorlaufanstieg (K)', 'digits' => 1, 'minimum' => 8, 'maximum' => 35];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleDhwHysteresisK', 'caption' => 'Warmwasser-Sollhysterese (K; Standard 4)', 'digits' => 1, 'minimum' => 1, 'maximum' => 15];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleElectricRiseW', 'caption' => 'Heizungs-Zyklen: elektrischer Anstieg über Grundlast (W, Standard 900; nur Diagnose)', 'minimum' => 400, 'maximum' => 3000];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleMaxCycleMinutes', 'caption' => 'Maximale Heiz-/WW-Zyklusdauer (Minuten; auch laengere Heizphasen)', 'minimum' => 60, 'maximum' => 480];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleSampleMaxAgeMinutes', 'caption' => 'Vorlauf-Rohwert fortschreiben (Minuten; 75 min kann 20-min-Zyklen verfälschen; Rohdatenabdeckung prüfen)', 'minimum' => 10, 'maximum' => 180];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleChunkHours', 'caption' => 'Rohdaten-Archiv je Heizzyklus-Schritt (Stunden; max. 168)', 'minimum' => 1, 'maximum' => 168];
@@ -861,7 +863,10 @@ class EnergyAnalyzer extends IPSModuleStrict
         if (!is_array($check) || isset($check['sourceConfigurationError'])) {
             return $this->json(['status'=>'unavailable','reason'=>'source_check_failed']);
         }
-        $roles = ['FlowC','ReturnC','HotWaterC','HotWaterTargetC'];
+        // 5-minute thermal trigger + electrical corroboration, ALWAYS use the
+        // actual whole-house load (not GridPower, which is PV/storage-dependent).
+        $roles = ['FlowC','ReturnC','HotWaterC','HotWaterTargetC',
+            'HousePower','WallboxPower','WasherPower','DryerPower','OutsideC'];
         $sources = [];
         foreach ($roles as $role) {
             $usable = [];
@@ -903,6 +908,7 @@ class EnergyAnalyzer extends IPSModuleStrict
             'dhwRiseK'=>$this->ReadPropertyFloat('HeatCycleDhwRiseK'),
             'dhwHysteresisK'=>$this->ReadPropertyFloat('HeatCycleDhwHysteresisK'),
             'maxCycleMinutes'=>$this->ReadPropertyInteger('HeatCycleMaxCycleMinutes'),
+            'electricRiseW'=>$this->ReadPropertyInteger('HeatCycleElectricRiseW'),
         ];
         if ($cfg['dhwRiseK'] <= $cfg['heatingRiseK'] + 1.0) {
             return $this->json(['status'=>'error','reason'=>'invalid_rise_thresholds',
@@ -916,10 +922,18 @@ class EnergyAnalyzer extends IPSModuleStrict
         $from = max((int)$from, $first);
         $from = (int)(ceil($from / SEMThermalCycles::STEP_SECONDS) * SEMThermalCycles::STEP_SECONDS);
         if ($from >= $now) { return $this->json(['status'=>'unavailable','reason'=>'no_raw_flow_history_in_period']); }
+        try {
+            $wallboxEpoch = SEMWallboxEpoch::resolve($this->ReadPropertyString('WallboxInstalledAt'),
+                $check['sources']['WallboxPower']['selectedVariables'] ?? []);
+        } catch (Throwable $e) {
+            return $this->json(['status'=>'error','reason'=>'wallbox_epoch_invalid','message'=>$e->getMessage()]);
+        }
+        $installedAt = $wallboxEpoch['timestamp'];
         $fingerprint = hash('sha256', $this->json([
-            'kind'=>'heat-cycle-raw-v2','years'=>$years,'archive'=>$archive,
+            'kind'=>'heat-cycle-raw-v3','years'=>$years,'archive'=>$archive,
             'sources'=>array_intersect_key($groups, array_flip($roles)), 'runtimeId'=>$counterId, 'runtimeScale'=>$counterScale,
-            'cfg'=>$cfg, 'flowMaxAge'=>$this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes')
+            'cfg'=>$cfg, 'flowMaxAge'=>$this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes'),
+            'wallboxEpoch'=>$installedAt
         ]));
         try { $state = $this->readSmallCheckpoint('HeatCycleCheckpoint'); }
         catch (Throwable $e) { return $this->json(['status'=>'error','reason'=>'heat_cycle_checkpoint_unreadable',
@@ -943,23 +957,40 @@ class EnergyAnalyzer extends IPSModuleStrict
         $maxFlowAge = max(10, min(180, $this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes'))) * 60;
         $values = [];
         $flowAges = [];
+        $houseAges = [];
+        $otherAges = [];
         try {
             foreach ($roles as $role) {
                 $maxAge = match ($role) {
                     'FlowC','ReturnC' => $maxFlowAge,
                     'HotWaterC' => 6 * 3600,
                     'HotWaterTargetC' => 30 * 86400,
+                    'HousePower' => 25 * 60,
+                    'WallboxPower' => 60 * 60,
+                    'WasherPower','DryerPower' => 3 * 3600,
+                    'OutsideC' => 4 * 3600,
                     default => 3600
                 };
                 $range = match ($role) {
                     'FlowC','ReturnC' => [10.0,90.0],
                     'HotWaterC' => [10.0,90.0],
                     'HotWaterTargetC' => [25.0,75.0],
+                    'HousePower' => [0.0,30000.0],
+                    'WallboxPower' => [0.0,25000.0],
+                    'WasherPower','DryerPower' => [0.0,5500.0],
+                    'OutsideC' => [-40.0,55.0],
                     default => [-100.0,100.0]
                 };
                 if ($role === 'FlowC') {
                     $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
                         $start,$end,$step,$maxAge,$range[0],$range[1],$remaining,$flowAges);
+                } elseif ($role === 'HousePower') {
+                    $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
+                        $start,$end,$step,$maxAge,$range[0],$range[1],$remaining,$houseAges);
+                } elseif (in_array($role,['WallboxPower','WasherPower','DryerPower'],true)) {
+                    $otherAges[$role] = [];
+                    $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
+                        $start,$end,$step,$maxAge,$range[0],$range[1],$remaining,$otherAges[$role]);
                 } else {
                     $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
                         $start,$end,$step,$maxAge,$range[0],$range[1],$remaining);
@@ -993,12 +1024,39 @@ class EnergyAnalyzer extends IPSModuleStrict
         }
         for ($i=0;$i<$count;++$i) {
             $ts = $start + $i * $step;
+            $house = $values['HousePower'][$i] ?? null;
+            $cleanHouse = null;
+            $uncertainOtherLoads = false;
+            if ($house !== null) {
+                $house = (float)$house;
+                $wallbox = null;
+                if ($installedAt !== null && $ts < $installedAt) {
+                    // Installation date is a *boundary*, not a zero-valued reading
+                    // extending throughout the whole historical archive.
+                    $wallbox = 0.0;
+                } elseif (($values['WallboxPower'][$i] ?? null) !== null
+                    && ($otherAges['WallboxPower'][$i] ?? PHP_INT_MAX) <= 30*60) {
+                    $wallbox = (float)$values['WallboxPower'][$i];
+                }
+                if ($wallbox !== null && $wallbox >= 0.0 && $wallbox <= $house + 100.0) {
+                    $cleanHouse = max(0.0, $house - $wallbox);
+                    foreach (['WasherPower','DryerPower'] as $appliance) {
+                        $v = $values[$appliance][$i] ?? null;
+                        if ($v !== null && ($otherAges[$appliance][$i] ?? PHP_INT_MAX) <= 60*60) {
+                            $cleanHouse = max(0.0, $cleanHouse - (float)$v);
+                        } else { $uncertainOtherLoads = true; }
+                    }
+                }
+            }
             SEMThermalCycles::addSample($state,$ts,
                 $values['FlowC'][$i] ?? null,
                 $values['ReturnC'][$i] ?? null,
                 $values['HotWaterC'][$i] ?? null,
                 $values['HotWaterTargetC'][$i] ?? null,$cfg,
-                $flowAges[$i] ?? null);
+                $flowAges[$i] ?? null,
+                $cleanHouse, $houseAges[$i] ?? null,
+                $values['OutsideC'][$i] ?? null,
+                $uncertainOtherLoads);
         }
         $state['nextTs'] = $end;
         ++$state['chunks'];
@@ -1025,7 +1083,10 @@ class EnergyAnalyzer extends IPSModuleStrict
                 : (!is_array($counterMeta) || (int)($counterMeta['RecordCount'] ?? 0) <= 0
                     ? 'Keine archivierte Historie fuer den Betriebsstunden-Zaehler; Archivierung erst aktivieren.'
                     : 'Betriebsstunden nur als plausible Zaehlerstandsdifferenzen, kein direkter Status.'),
-            'note'=>'5-min-Vorlauftemperatur, optional kumulativer Betriebsstunden-Zaehler. Nur Indikatoren.']);
+            'electricallyCorroboratedHeating'=>$report['heating']['electricallyCorroboratedCycles'],
+            'electricallyCorroboratedDhw'=>$report['dhw']['electricallyCorroboratedCycles'],
+            'electricCoveragePercent'=>$report['electricalCoverage']['validPercent'],
+            'note'=>'5-min-Vorlauf + zeitgleiche Hausleistung (Wallbox/Geraete nur bei vorhandener Historie), optional Betriebsstunden-Zaehler. Kein gemessener Verdichterstrom.']);
     }
 
     /**

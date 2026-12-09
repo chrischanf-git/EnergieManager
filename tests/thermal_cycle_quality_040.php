@@ -21,7 +21,7 @@ foreach ($flow as $i=>$v) {
     SEMThermalCycles::addSample($s,$start+$i*300,$v,$v-3.0,46.5,47.0,$cfg,0);
 }
 $r = SEMThermalCycles::report($s);
-assert($r['algorithmVersion'] === 2);
+assert($r['algorithmVersion'] === 3);
 assert($r['schemaVersion'] === 1);
 assert($r['heating']['cycles'] === 1, json_encode($r['heating']));
 assert($r['heating']['meanTemperatureTraceMinutes'] >= 105.0,

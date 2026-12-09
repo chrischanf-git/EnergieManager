@@ -3,15 +3,18 @@
 declare(strict_types=1);
 
 /**
- * Temperature-ramp indicators, NOT heat-pump compressor on/off times.
+ * Temperature-ramp indicators with corroborating HOUSE-POWER pulses, NOT
+ * heat-pump compressor submeter readings or on/off times.
  * v2 distinguishes the fast heat-up period from the often much longer
  * hydraulic cooling/plateau trace. Each resampled five-minute value carries
  * its source observation age to prevent interpolation from looking like
  * genuine five-minute raw telemetry.
  */
+require_once __DIR__ . '/ElectroThermal.php';
+
 final class SEMThermalCycles
 {
-    public const VERSION = 2;
+    public const VERSION = 3;
     public const STEP_SECONDS = 300;
 
     public static function begin(string $fingerprint, int $from, int $end, int $counterId): array
@@ -23,6 +26,8 @@ final class SEMThermalCycles
             'flowFresh5minSlots' => 0, 'flowHeldOver15minSlots' => 0,
             'maxFlowHoldMinutes' => 0.0,
             'heating' => self::emptyCycleStats(), 'dhw' => self::emptyCycleStats(),
+            'powerHistory'=>[], 'validPowerPoints'=>0, 'unpairedPowerPoints'=>0,
+            'electricalBySeasonDaypart'=>[], 'electricalByOutsideBand'=>[],
             'incompleteCycles' => 0, 'recentCycles' => [],
             'history' => [], 'active' => null, 'lastSlotTs' => null,
             'dhwDemandSlots' => 0, 'dhwTargetPairs' => 0,
@@ -43,6 +48,9 @@ final class SEMThermalCycles
             'peakMinutesTotal' => 0.0, 'tailMinutesTotal' => 0.0,
             'confidenceHigh' => 0, 'confidenceMedium' => 0, 'confidenceLow' => 0,
             'demandAtStart' => 0, 'longerThan60Minutes' => 0,
+            'electricCorroborated'=>0, 'electricUnmatched'=>0, 'electricUncertain'=>0,
+            'electricDurationTotal'=>0.0, 'electricEnergyTotal'=>0.0,
+            'electricPowerTotal'=>0.0,
         ];
     }
 
@@ -52,12 +60,28 @@ final class SEMThermalCycles
      * The optional argument keeps existing test/helper calls source-compatible.
      */
     public static function addSample(array &$s, int $ts, ?float $flowC, ?float $returnC,
-        ?float $dhwC, ?float $targetC, array $config, ?int $flowAgeSeconds = 0): void
+        ?float $dhwC, ?float $targetC, array $config, ?int $flowAgeSeconds = 0,
+        ?float $cleanHouseW = null, ?int $powerAgeSeconds = null,
+        ?float $outsideC = null, bool $applianceUncertain = false): void
     {
         $heatingRise = max(4.0, min(18.0, (float)($config['heatingRiseK'] ?? 8.0)));
         $dhwRise = max($heatingRise + 2.0, min(35.0, (float)($config['dhwRiseK'] ?? 16.0)));
         $hysteresis = max(1.0, min(15.0, (float)($config['dhwHysteresisK'] ?? 4.0)));
         $maxMinutes = max(60, min(480, (int)($config['maxCycleMinutes'] ?? 180)));
+        // A short, bounded history precedes a thermal rise. The active event
+        // only carries its own first 105 minutes of power context; cooldown
+        // can take longer and must never be treated as compressor runtime.
+        $power = $cleanHouseW !== null && is_finite($cleanHouseW)
+            && $cleanHouseW >= 0.0 && $cleanHouseW <= 30000.0
+            && $powerAgeSeconds !== null && $powerAgeSeconds >= 0
+            && $powerAgeSeconds <= 15*60 ? $cleanHouseW : null;
+        if ($power === null) { ++$s['unpairedPowerPoints']; }
+        else { ++$s['validPowerPoints']; }
+        $s['powerHistory'] = array_values(array_filter($s['powerHistory'],
+            static fn(array $p): bool => (int)$p['ts'] >= $ts - 130*60));
+        $powerPoint = ['ts'=>$ts,'w'=>$power,'age'=>$powerAgeSeconds,
+            'outside'=>$outsideC,'uncertain'=>$applianceUncertain];
+        $s['powerHistory'][] = $powerPoint;
         if (($s['lastSlotTs'] ?? null) !== null && $ts !== (int)$s['lastSlotTs'] + self::STEP_SECONDS) {
             self::finish($s, (int)$s['lastSlotTs'], true, $heatingRise);
             $s['history'] = [];
@@ -129,6 +153,12 @@ final class SEMThermalCycles
                     'returnDifferenceAtPeakK' => $returnC !== null && is_finite($returnC)
                         ? round($flowC - $returnC, 2) : null,
                     'rampSampleTs' => array_keys($rampSamples),
+                    'powerWindow' => array_values(array_filter($s['powerHistory'],
+                        static fn(array $p): bool => (int)$p['ts'] >= $onsetTs-75*60)),
+                    'electricRiseW' => (float)($config['electricRiseW'] ?? 900.0),
+                    'outsideCAtStart' => $outsideC,
+                    'hotWaterAtStart' => $dhwC !== null && is_finite($dhwC) ? $dhwC : null,
+                    'hotWaterMaxFirstHour' => $dhwC !== null && is_finite($dhwC) ? $dhwC : null,
                 ];
             }
         }
@@ -136,6 +166,13 @@ final class SEMThermalCycles
         $a = &$s['active'];
         $a['lastTs'] = $ts;
         $rampElapsed = $ts - (int)$a['startTs'];
+        if ($rampElapsed <= 105*60 && (($a['powerWindow'][count($a['powerWindow'])-1]['ts'] ?? null) !== $ts)) {
+            $a['powerWindow'][] = $powerPoint;
+        }
+        if ($rampElapsed <= 60*60 && $dhwC !== null && is_finite($dhwC) && $dhwC >= 10 && $dhwC <= 90) {
+            $a['hotWaterMaxFirstHour'] = max((float)($a['hotWaterMaxFirstHour'] ?? $dhwC), $dhwC);
+        }
+
         if ($rampElapsed <= 40 * 60) {
             $a['earlyPeakC'] = max((float)$a['earlyPeakC'], $flowC);
             if ($a['dhwThresholdTs'] === null && $flowC - (float)$a['baselineC'] >= $dhwRise) {
@@ -174,8 +211,17 @@ final class SEMThermalCycles
         $s['active'] = null;
         $riseK = (float)$a['peakC'] - (float)$a['baselineC'];
         $rapidRise = (float)$a['earlyPeakC'] - (float)$a['baselineC'];
-        $mode = $a['dhwThresholdTs'] !== null ? 'dhw' : 'heating';
-        $rampEndTs = $mode === 'dhw' ? (int)$a['dhwThresholdTs'] : (int)$a['heatingThresholdTs'];
+        $dhwTempRiseK = ($a['hotWaterAtStart'] ?? null) !== null
+            && ($a['hotWaterMaxFirstHour'] ?? null) !== null
+            ? max(0.0, (float)$a['hotWaterMaxFirstHour']-(float)$a['hotWaterAtStart']) : null;
+        // Secondary corroboration: a high supply temperature PLUS a real
+        // DHW-temperature increase (not simply a nominal setpoint) can confirm
+        // water heating despite a smoothed/missing 16K flow transition.
+        $dhwCorroborated = (float)$a['peakC'] >= 44.5 && $riseK >= 11.0
+            && $dhwTempRiseK !== null && $dhwTempRiseK >= 1.0;
+        $mode = $a['dhwThresholdTs'] !== null || $dhwCorroborated ? 'dhw' : 'heating';
+        $rampEndTs = $mode === 'dhw' && $a['dhwThresholdTs'] !== null
+            ? (int)$a['dhwThresholdTs'] : (int)$a['heatingThresholdTs'];
         $rampMinutes = max(0.0, ($rampEndTs - (int)$a['startTs']) / 60.0);
         $toPeak = max(0.0, ((int)$a['peakTs'] - (int)$a['startTs']) / 60.0);
         $trace = max(0.0, ($endTs - (int)$a['startTs']) / 60.0);
@@ -195,7 +241,16 @@ final class SEMThermalCycles
         }
         $confidence = count($rampSamples) >= 3 && $largestGap <= 20 * 60
             ? 'high' : (count($rampSamples) >= 2 && $largestGap <= 30 * 60 ? 'medium' : 'low');
+        $electric = SEMElectroThermal::evaluate($a['powerWindow'] ?? [],
+            (int)$a['startTs'], (int)$a['peakTs'], (float)($a['electricRiseW'] ?? 900.0));
         $stat = &$s[$mode];
+        if ($electric['matched'] ?? false) {
+            ++$stat['electricCorroborated'];
+            $stat['electricDurationTotal'] += (float)$electric['estimatedActiveMinutes'];
+            $stat['electricEnergyTotal'] += (float)$electric['estimatedEnergyKWh'];
+            $stat['electricPowerTotal'] += (float)$electric['estimatedMeanExcessW'];
+            if ($electric['applianceCoverageUncertain']) { ++$stat['electricUncertain']; }
+        } else { ++$stat['electricUnmatched']; }
         ++$stat['count'];
         $stat['durationMinutesTotal'] += (int)round($trace);
         $stat['riseKTotal'] += $riseK;
@@ -207,6 +262,19 @@ final class SEMThermalCycles
         if ($a['dhwDemandAtStart']) { ++$stat['demandAtStart']; }
         if ($trace > 60) { ++$stat['longerThan60Minutes']; }
         unset($stat);
+        if (($electric['matched'] ?? false) === true) {
+            $buckets = SEMElectroThermal::bucket((int)$a['startTs'], $a['outsideCAtStart'] ?? null);
+            foreach (['electricalBySeasonDaypart'=>$buckets['season'].'|'.$buckets['daypart'],
+                      'electricalByOutsideBand'=>$buckets['outsideBandStartC'] === null ? null : (string)$buckets['outsideBandStartC']] as $group=>$key) {
+                if ($key === null) { continue; }
+                $bucketKey = $mode.'|'.$key;
+                $b = $s[$group][$bucketKey] ?? ['cycles'=>0, 'totalKWh'=>0.0,'totalMinutes'=>0.0];
+                ++$b['cycles'];
+                $b['totalKWh'] += (float)$electric['estimatedEnergyKWh'];
+                $b['totalMinutes'] += (float)$electric['estimatedActiveMinutes'];
+                $s[$group][$bucketKey] = $b;
+            }
+        }
         $s['recentCycles'][] = [
             'startTs' => $a['startTs'], 'endTs' => $endTs, 'mode' => $mode,
             // Legacy field retained, but is a *temperature trace*, NOT runtime.
@@ -223,6 +291,19 @@ final class SEMThermalCycles
             'freshRawReadingsOnRamp' => count($rampSamples),
             'confidence' => $confidence,
             'compressorRuntimeMeasured' => false,
+            'electricEvidence' => $electric['status'],
+            'estimatedElectricalStartTs' => $electric['startTs'] ?? null,
+            'estimatedElectricalEndTs' => $electric['endTs'] ?? null,
+            'estimatedElectricalDurationMinutes' => $electric['estimatedActiveMinutes'] ?? null,
+            'estimatedElectricalEnergyKWh' => $electric['estimatedEnergyKWh'] ?? null,
+            'estimatedElectricalPowerW' => $electric['estimatedMeanExcessW'] ?? null,
+            'electricalOnsetLagMinutes' => $electric['startLagMinutes'] ?? null,
+            'electricApplianceCoverageUncertain' => $electric['applianceCoverageUncertain'] ?? true,
+            'estimatedPowerBaselineW' => $electric['baselineW'] ?? null,
+            'outsideCAtStart' => $a['outsideCAtStart'] ?? null,
+            'dhwTemperatureRiseK' => $dhwTempRiseK,
+            'dhwConfirmedByHotWaterRise' => $dhwCorroborated,
+
         ];
         if (count($s['recentCycles']) > 30) {
             $s['recentCycles'] = array_slice($s['recentCycles'], -30);
@@ -290,6 +371,16 @@ final class SEMThermalCycles
                 'meanCooldownAfterPeakMinutes' => $n ? round($c['tailMinutesTotal'] / $n, 1) : null,
                 'meanRiseK' => $n ? round($c['riseKTotal'] / $n, 1) : null,
                 'meanRapidRiseK' => $n ? round($c['rapidRiseKTotal'] / $n, 1) : null,
+                'electricallyCorroboratedCycles' => $c['electricCorroborated'],
+                'electricalUnmatchedCycles' => $c['electricUnmatched'],
+                'electricalApplianceCoverageUncertainCycles' => $c['electricUncertain'],
+                'meanEstimatedElectricalDurationMinutes' => $c['electricCorroborated']
+                    ? round($c['electricDurationTotal']/$c['electricCorroborated'],1) : null,
+                'meanEstimatedElectricalEnergyKWh' => $c['electricCorroborated']
+                    ? round($c['electricEnergyTotal']/$c['electricCorroborated'],3) : null,
+                'meanEstimatedElectricalPowerW' => $c['electricCorroborated']
+                    ? round($c['electricPowerTotal']/$c['electricCorroborated'],0) : null,
+                'totalEstimatedElectricalEnergyKWh' => round($c['electricEnergyTotal'],2),
                 'dhwDemandAtStartCycles' => $c['demandAtStart'],
                 'longerThan60Minutes' => $c['longerThan60Minutes'],
                 'confidence' => [
@@ -299,8 +390,20 @@ final class SEMThermalCycles
                 ],
             ];
         }
-        $counter = $s['counter'];
-        $totalFlow = max(1, (int)$s['validFlowPoints']);
+        $context = [];
+        foreach (['electricalBySeasonDaypart'=>'seasonDaypart', 'electricalByOutsideBand'=>'outsideBand'] as $group=>$label) {
+            $context[$label] = [];
+            foreach (($s[$group] ?? []) as $key=>$b) {
+                $n = (int)($b['cycles'] ?? 0);
+                if ($n < 1) { continue; }
+                $context[$label][] = ['group'=>$key, 'cycles'=>$n,
+                    'meanEstimatedKWh'=>round((float)$b['totalKWh']/$n,3),
+                    'meanEstimatedMinutes'=>round((float)$b['totalMinutes']/$n,1)];
+            }
+            usort($context[$label], static fn(array $a, array $b): int =>
+                $b['cycles'] <=> $a['cycles']);
+        }
+        $counter = $s['counter'];        $totalFlow = max(1, (int)$s['validFlowPoints']);
         return [
             'schemaVersion' => 1, 'algorithmVersion' => self::VERSION,
             'status' => (int)$s['nextTs'] >= (int)$s['endTs'] ? 'completed' : 'partial',
@@ -314,6 +417,10 @@ final class SEMThermalCycles
             'flowHeldOver15minPercent' => round(100.0*$s['flowHeldOver15minSlots']/$totalFlow,1),
             'maxFlowHoldMinutes' => $s['maxFlowHoldMinutes'],
             'heating' => $out['heating'], 'dhw' => $out['dhw'],
+            'electricalCoverage'=>['valid5minSlots'=>$s['validPowerPoints'],
+                'missingOrStale5minSlots'=>$s['unpairedPowerPoints'],
+                'validPercent'=>round(100.0*$s['validPowerPoints'] / max(1,$s['validPowerPoints']+$s['unpairedPowerPoints']),1)],
+            'electricalPatterns'=>$context,
             'incompleteCycles' => $s['incompleteCycles'],
             'dhwTargetPairs' => $s['dhwTargetPairs'], 'dhwDemandSlots' => $s['dhwDemandSlots'],
             'settings' => $s['settings'] ?? [],
@@ -328,7 +435,7 @@ final class SEMThermalCycles
                 'recentAnomalies' => $counter['recentAnomalies'] ?? [],
             ],
             'recentCycles' => array_reverse($s['recentCycles']),
-            'note' => 'Vorlaufanstieg bis zum Erkennungsschwellenwert (meanRampMinutes) ist ein Temperaturindikator, NICHT eine gemessene Verdichterlaufzeit. meanDurationMinutes ist nur die laengere Temperaturspur bis zur Abkuehlung, die oft 100+ min dauert. Reale Rohdatenfrequenz durch flowFresh5minPercent / flowHeldOver15minPercent erkennbar. Betriebsstundensumme nur als Zaehlerstandsdifferenzen. Kein automatischer Zuschlag zur Hausprognose.'
+            'note' => 'Elektrische Evidenz: groessere Hausleistungs-Aenderung in zeitlichem Zusammenhang mit dem Vorlaufanstieg, bereits vorhandene Verbraucher werden falls messbar abgezogen. Das ist KEINE getrennt gemessene Verdichterleistung und kann durch andere Geraete beeinflusst werden. Temperaturen, Jahreszeit und Tageszeit werden nur fuer diagnostische Muster verglichen. Vorlaufanstieg bis zum Erkennungsschwellenwert (meanRampMinutes) ist ein Temperaturindikator, NICHT eine gemessene Verdichterlaufzeit. meanDurationMinutes ist nur die laengere Temperaturspur bis zur Abkuehlung, die oft 100+ min dauert. Reale Rohdatenfrequenz durch flowFresh5minPercent / flowHeldOver15minPercent erkennbar. Betriebsstundensumme nur als Zaehlerstandsdifferenzen. Kein automatischer Zuschlag zur Hausprognose.'
         ];
     }
 }
