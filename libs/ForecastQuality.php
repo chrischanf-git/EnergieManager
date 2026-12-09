@@ -43,7 +43,10 @@ final class SEMForecastQuality
                 'houseW' => $house, 'pvW' => $pv,
                 'baselineW' => self::number($baseline['baselineW'] ?? null, 0, 60000),
                 'houseSource' => (string)($slot['houseForecastSource'] ?? 'unknown'),
-                'houseMode' => (int)($baseline['houseMode'] ?? 0)
+                'houseMode' => (int)($baseline['houseMode'] ?? 0),
+                // Optional shadow thermal classifier – captured BEFORE this hour.
+                'thermalSignalSharePct' => self::number($baseline['thermalSignalSharePct'] ?? null, 0, 100),
+                'thermalSourceSignature' => (string)($baseline['thermalSourceSignature'] ?? '')
             ];
         }
         return self::prune($state, $now, $retainDays);
@@ -94,10 +97,28 @@ final class SEMForecastQuality
             if ($pv === null && $pvActual !== null && $p['pvW'] !== null) {
                 $pv = ['predicted' => round((float)$p['pvW'], 2), 'actual' => round($pvActual, 2)];
             }
-            if ($house !== null || $pv !== null) {
+            $thermal = $old['thermal'] ?? null;
+            $pct = self::number($p['thermalSignalSharePct'] ?? null, 0, 100);
+            if ($thermal === null && $pct !== null
+                && ($p['thermalSourceSignature'] ?? '') !== ''
+                && ($p['thermalSourceSignature'] ?? '') === ($actual['thermalSourceSignature'] ?? null)) {
+                $flow = self::number($actual['flowC'] ?? null, 10, 90);
+                $return = self::number($actual['returnC'] ?? null, 10, 90);
+                $outside = self::number($actual['outsideC'] ?? null, -55, 65);
+                if ($flow !== null && $return !== null && $outside !== null && $outside <= 15.0) {
+                    $diff = $flow - $return;
+                    $heating = $flow >= 27.0 && $diff >= 2.5;
+                    $idle = abs($diff) <= 0.8;
+                    if ($heating || $idle) {
+                        $thermal = ['predictedPct'=>round($pct,1),
+                            'actualHeatSignal'=>$heating, 'classification'=>'hourly_temperature_indicator'];
+                    }
+                }
+            }
+            if ($house !== null || $pv !== null || $thermal !== null) {
                 $state['results'][$key] = [
                     'startTs' => $ts, 'generatedAt' => (int)$p['generatedAt'],
-                    'house' => $house, 'pv' => $pv,
+                    'house' => $house, 'pv' => $pv, 'thermal'=>$thermal,
                     'houseIssue' => $house === null ? ($houseReason ?? 'house_actual_missing') : null,
                     'pvIssue' => $pv === null ? 'pv_actual_missing' : null
                 ];
@@ -144,8 +165,9 @@ final class SEMForecastQuality
             $totalPending += count($state['pending']);
             $results = array_values($state['results']);
             usort($results, static fn(array $a, array $b): int => (int)$a['startTs'] <=> (int)$b['startTs']);
-            $house = []; $pv = []; $baseline = []; $issues = [];
+            $house = []; $pv = []; $baseline = []; $issues = []; $thermal = [];
             foreach ($results as $r) {
+                if (is_array($r['thermal'] ?? null)) { $thermal[] = $r['thermal']; }
                 foreach (['house','pv'] as $metric) {
                     $entry = $r[$metric] ?? null;
                     if ($entry !== null) {
@@ -182,7 +204,8 @@ final class SEMForecastQuality
                     'improvementPercent' => ($baseMae !== null && $baseMae > 0 && $learnedMae !== null)
                         ? round(100.0 * ($baseMae - $learnedMae) / $baseMae, 1) : null
                 ],
-                'missing' => $issues
+                'missing' => $issues,
+                'thermalIndicator' => self::thermalClassifierMetrics($thermal)
             ];
         }
         usort($rows, static fn(array $a, array $b): int => (int)$a['startTs'] <=> (int)$b['startTs']);
@@ -192,6 +215,32 @@ final class SEMForecastQuality
             'generatedAt' => $now, 'retentionDays' => $retainDays,
             'note' => 'Nur vorher gespeicherte Prognosen gegen abgeschlossene Archivstunden. Haus im Modus 2 ohne Wallbox; fehlende Istwerte werden nicht auf null gesetzt.',
             'horizons' => $leads, 'recent' => $rows, 'pendingHours' => $totalPending];
+    }
+
+    /** Brier error only among later, clearly classified heating or idle hours.
+     * This is NOT a calibrated compressor startup probability. */
+    private static function thermalClassifierMetrics(array $rows): array
+    {
+        $n = 0;
+        $brier = 0.0;
+        $heating = 0;
+        $sumPred = 0.0;
+        foreach ($rows as $r) {
+            $pct = self::number($r['predictedPct'] ?? null, 0, 100);
+            if ($pct === null || !is_bool($r['actualHeatSignal'] ?? null)) { continue; }
+            $p = $pct / 100.0;
+            $y = $r['actualHeatSignal'] ? 1.0 : 0.0;
+            $brier += ($p-$y)*($p-$y);
+            $sumPred += $pct;
+            $heating += $r['actualHeatSignal'] ? 1 : 0;
+            ++$n;
+        }
+        return ['n'=>$n, 'observedHeatingSignalHours'=>$heating,
+            'observedHeatingSharePct'=>$n ? round(100.0*$heating/$n,1) : null,
+            'averagePredictedIndicatorPct'=>$n ? round($sumPred/$n,1) : null,
+            'brierScore'=>$n ? round($brier/$n,4) : null,
+            'note'=>'Nur eindeutig klassifizierte Folgestunden mit archivierter Aussen-/Vor-/Ruecklauftemperatur; stundenweise geglaettete Signale. Keine Verdichterlaufzeit. Werte aus vorher gespeicherten Prognosen.'
+        ];
     }
 
     private static function prune(array $state, int $now, int $days): array

@@ -47,6 +47,13 @@ final class SEMVisualDashboard
                     $walk($node['items'] ?? [], $child);
                     continue;
                 }
+                if ($type === 'RowLayout' || $type === 'ColumnLayout') {
+                    $walk($node['items'] ?? [], $section);
+                    continue;
+                }
+                if ($type === 'ProgressBar' || $type === 'Button') {
+                    continue; // read-only actions, never configuration properties
+                }
                 if ($type === 'Label') {
                     $note = trim((string)($node['caption'] ?? ''));
                     if ($note !== '') {
@@ -57,42 +64,7 @@ final class SEMVisualDashboard
                 $name = (string)($node['name'] ?? '');
                 if ($name === '') { continue; }
                 $targetSection = $section;
-                if ($kind === 'analyzer') {
-                    if (preg_match('/^(HousePower|WallboxPower|GridPower|WasherPower|DryerPower|PvPower|OutsideC|HotWaterC|HotWaterTargetC|FlowC|ReturnC|BydSoc|BydPower|EcoSoc|EcoPower|HeatPumpHours)(Variable|Scale)$/', $name)) {
-                        $targetSection = -1;
-                        foreach ($sections as $index => $existing) {
-                            if ($existing['title'] === 'Messquellen aus dem Archiv') { $targetSection = $index; break; }
-                        }
-                        if ($targetSection === -1) { $targetSection = $makeSection('Messquellen aus dem Archiv'); }
-                    } elseif (in_array($name, ['AdditionalArchivedSources','PlausibilityOverrides'], true)) {
-                        $label = $name === 'AdditionalArchivedSources' ? 'Historische Ersatzvariablen' : 'Individuelle Plausibilitätsgrenzen';
-                        $targetSection = -1;
-                        foreach ($sections as $index => $existing) {
-                            if ($existing['title'] === $label) { $targetSection = $index; break; }
-                        }
-                        if ($targetSection === -1) { $targetSection = $makeSection($label); }
-                    } elseif (str_starts_with($name,'EnableQuality') || str_starts_with($name,'EnableRaw') ||
-                        in_array($name, ['MaxRawChecksPerStep','MinRawCoveragePercent'], true)) {
-                        $targetSection = -1;
-                        foreach ($sections as $index => $existing) {
-                            if ($existing['title'] === 'Plausibilitätsprüfung') { $targetSection = $index; break; }
-                        }
-                        if ($targetSection === -1) { $targetSection = $makeSection('Plausibilitätsprüfung'); }
-                    } elseif (str_starts_with($name, 'HeatCycle') || $name === 'AutoContinueHeatCycles') {
-                        $targetSection = -1;
-                        foreach ($sections as $index => $existing) {
-                            if ($existing['title'] === 'Wärmepumpen-Zyklenanalyse') { $targetSection = $index; break; }
-                        }
-                        if ($targetSection === -1) { $targetSection = $makeSection('Wärmepumpen-Zyklenanalyse'); }
-                    } elseif (str_starts_with($name, 'Appliance') || str_starts_with($name, 'AutoContinueAppliances') ||
-                        in_array($name, ['WasherStartW','DryerStartW'], true)) {
-                        $targetSection = -1;
-                        foreach ($sections as $index => $existing) {
-                            if ($existing['title'] === 'Geräte- und Programmerkennung') { $targetSection = $index; break; }
-                        }
-                        if ($targetSection === -1) { $targetSection = $makeSection('Geräte- und Programmerkennung'); }
-                    }
-                }
+                // Form panels now define the exact subject grouping for both interfaces.
                 $field = [
                     'name' => $name,
                     'caption' => (string)($node['caption'] ?? $name),

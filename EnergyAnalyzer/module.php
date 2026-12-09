@@ -15,6 +15,7 @@ require_once __DIR__ . '/libs/WallboxEpoch.php';
 require_once __DIR__ . '/libs/ThermalContext.php';
 require_once __DIR__ . '/libs/ThermalCycles.php';
 require_once __DIR__ . '/../libs/VisualDashboard.php';
+require_once __DIR__ . '/../libs/FormLayout.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
 
 class EnergyAnalyzer extends IPSModuleStrict
@@ -282,7 +283,61 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Wasch-/Trockengänge zurücksetzen', 'confirm' => 'Nur erlernte Gerätezyklen zurücksetzen? Archiv bleibt erhalten.', 'onClick' => 'echo SEA_ResetApplianceAnalysis($id);'],
             ['type' => 'Button', 'caption' => 'Analyse zurücksetzen', 'confirm' => 'Bisherige gelernte Profile zurücksetzen? Die Archivdaten bleiben unberührt.', 'onClick' => 'echo SEA_ResetAnalysis($id);']
         ];
-        return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return json_encode(SEMFormLayout::analyzer($elements, $actions, $this->FormProgressSnapshot()), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    }
+
+    /** Cached progress only: no archive scans while opening the configuration page. */
+    public function FormProgressSnapshot(): array
+    {
+        $percent = static function (mixed $value): float {
+            $number = is_numeric($value) ? (float)$value : 0.0;
+            return is_finite($number) ? round(max(0.0, min(100.0, $number)), 1) : 0.0;
+        };
+        $fromProfile = static function (array $profile) use ($percent): float {
+            if (($profile['status'] ?? '') === 'completed') { return 100.0; }
+            $from = (int)($profile['rangeStart'] ?? 0);
+            $until = (int)($profile['processedUntil'] ?? 0);
+            $end = (int)($profile['targetEnd'] ?? 0);
+            return $end > $from ? $percent(100.0 * ($until - $from) / ($end - $from)) : 0.0;
+        };
+        $read = function (string $getter) use ($fromProfile): float {
+            try {
+                $data = json_decode($this->$getter(), true);
+                return is_array($data) ? $fromProfile($data) : 0.0;
+            } catch (Throwable) { return 0.0; }
+        };
+        $archived = function (string $ident) use ($percent): float {
+            try { return $percent($this->GetValue($ident)); }
+            catch (Throwable) { return 0.0; }
+        };
+        return [
+            'archive'=>$archived('ArchiveProgressPercent'),
+            'linked'=>$read('GetLinkedProfile'),
+            'thermal'=>$archived('ThermalProgressPercent'),
+            'heat'=>$archived('HeatCycleProgressPercent'),
+            'appliances'=>$read('GetApplianceProfile')
+        ];
+    }
+
+    /** Called after a form action so the progress bar is updated without reopening the instance. */
+    public function RefreshProgressBars(): bool
+    {
+        $progress = $this->FormProgressSnapshot();
+        foreach ($progress as $key=>$pct) {
+            $formName = 'FormProgress_'.ucfirst($key);
+            if (!method_exists($this, 'UpdateFormField')) { continue; }
+            try {
+                $this->UpdateFormField($formName, 'current', $pct);
+                $this->UpdateFormField($formName, 'caption', [
+                    'archive'=>'Hauptarchiv', 'linked'=>'Wetter-Verknüpfung',
+                    'thermal'=>'Heizungs-Stundenkontext', 'heat'=>'Heiz-/WW-Zyklen (5 Min.)',
+                    'appliances'=>'Wasch-/Trocknerprogramme'
+                ][$key].' · '.number_format($pct,1,',','.').' %');
+            } catch (Throwable) {
+                // The user may be viewing the HTML tile rather than the instance form.
+            }
+        }
+        return true;
     }
 
     /** Fallback when the HTML-SDK transport itself fails. Callable from the instance form. */

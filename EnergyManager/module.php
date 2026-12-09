@@ -7,7 +7,9 @@ declare(strict_types=1);
  * Read-only planning module. Dashboard actions affect only module settings and analysis.
  */
 require_once __DIR__ . '/../libs/VisualDashboard.php';
+require_once __DIR__ . '/../libs/FormLayout.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
+require_once __DIR__ . '/../libs/HeatingOutlook.php';
 require_once __DIR__ . '/../libs/ForecastQuality.php';
 require_once __DIR__ . '/../libs/ApplianceRecommendations.php';
 
@@ -23,6 +25,11 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyInteger('AnalyzerMinSamples', 6);
         $this->RegisterPropertyInteger('AnalyzerMaxAgeDays', 45);
         $this->RegisterPropertyInteger('AnalyzerBlendPercent', 65);
+        // Independent, conservative diagnostics: does NOT change SmartCharge budget.
+        $this->RegisterPropertyBoolean('HeatingOutlookEnabled', true);
+        $this->RegisterPropertyInteger('HeatingOutlookMinContextHours', 40);
+        $this->RegisterPropertyInteger('HeatingOutlookMinElectricCycles', 8);
+        $this->RegisterPropertyInteger('HeatingOutlookMaxAgeDays', 45);
         // 0.3.5: bounded, restart-safe forecast verification. Archive is only read
         // on a scheduled evaluation, never by SmartCharge or the tile refresh.
         $this->RegisterPropertyBoolean('QualityTrackingEnabled', true);
@@ -116,6 +123,7 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterVariableString('CurrentPowerSnapshot', 'Aktuelle Haus-, Netz- und Geräteleistungen (JSON)', '', 40);
         $this->RegisterVariableString('ForecastQualityReport', 'Prognosequalität (JSON, archivierte Istwerte)', '', 50);
         $this->RegisterVariableString('ApplianceRecommendations', 'Wasch- und Trockner-PV-Startfenster (nur Empfehlung, JSON)', '', 60);
+        $this->RegisterVariableString('HeatingOutlook', 'Heizungsindikatoren der kommenden Stunden (nur Diagnose, JSON)', '', 70);
     }
 
     public function ApplyChanges(): void
@@ -132,7 +140,7 @@ class EnergyManager extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.8 – Auswertung, lernende Prognose und unverbindliche PV-Startzeitfenster. Wasch-/Wärmepumpenempfehlungen in Vorbereitung; KEINE Gerätesteuerung.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.12 – Wärmepumpen-Stundenausblick (Simulationsdiagnose), lernende Prognose und PV-Startfenster. Wasch-/Wärmepumpenempfehlungen in Vorbereitung; KEINE Gerätesteuerung.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -258,6 +266,14 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'ValidationTextBox', 'name' => 'AllowedConsumers', 'caption' => 'Erlaubte Verbraucher-IDs, z. B. smartcharge-main']
             ]]
         ];
+        $elements[] = ['type' => 'ExpansionPanel', 'caption' => '9. Wärmepumpen-Stundenausblick (Simulation, v0.3.12)', 'items' => [
+            ['type'=>'Label', 'caption'=>'Rein lesende Korrelation der abgeschlossenen Heizungs-Stundenanalyse mit zukünftiger DWD-Außentemperatur und Tageszeit. Der Anteil der Heizindikatoren ist KEINE gemessene Verdichter-Einschaltwahrscheinlichkeit. Nur bei genügend historischen Stunden wird eine Aussage angezeigt. Elektrische Referenzen stammen aus bestätigten Heizzyklen und sind als pro Ereignis, nicht pro Stunde, gekennzeichnet. KEIN Wärmepumpen-Aufschlag in der Haus-/PV-/SmartCharge-Prognose.'],
+            ['type'=>'CheckBox','name'=>'HeatingOutlookEnabled','caption'=>'Stündliche Wärmekontext-Vorschau zusammen mit der normalen Prognose berechnen (nur lesen)'],
+            ['type'=>'NumberSpinner','name'=>'HeatingOutlookMinContextHours','caption'=>'Mindestens eindeutig klassifizierte historische Heiz-/Ruhe-Stunden pro Temperatur-/Tageszeitgruppe','minimum'=>20,'maximum'=>500],
+            ['type'=>'NumberSpinner','name'=>'HeatingOutlookMinElectricCycles','caption'=>'Mindestens elektrisch bestätigte Heizzyklen für eine Leistungs-/Energiereferenz','minimum'=>3,'maximum'=>100],
+            ['type'=>'NumberSpinner','name'=>'HeatingOutlookMaxAgeDays','caption'=>'Maximales Alter der abgeschlossenen Heizungs-Stundenanalyse (Tage)','minimum'=>1,'maximum'=>365],
+            ['type'=>'Label','caption'=>'Diese Diagnose vergleicht historische klare Heiz- und Ruheindikatoren; unklare Stunden werden NICHT als Ruhe gewertet. Für automatisches Korrigieren der Hausprognose ist erst ein separater Vorhersage-Ist-Qualitätsnachweis nötig.']
+        ]];
         $elements[] = ['type' => 'ExpansionPanel', 'caption' => '8. Prognosequalität: Vorhersage gegen Archiv (NEU 0.3.5)', 'items' => [
             ['type' => 'Label', 'caption' => 'Stundenprognosen werden vor Stundenbeginn dauerhaft gespeichert und nach Stundenende mit dem Archiv verglichen. 1h, 6h und 24h Vorlauf; keine Rückrechnung mit später bekannten Messwerten. Bis die ersten Stunden abgelaufen sind, bleibt die Auswertung leer.'],
             ['type' => 'CheckBox', 'name' => 'QualityTrackingEnabled', 'caption' => 'Prognosequalität mitschreiben und abgeschlossene Stunden bewerten'],
@@ -278,12 +294,13 @@ class EnergyManager extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Prognose jetzt neu berechnen', 'onClick' => 'echo SEM_Recalculate($id);'],
             ['type' => 'Button', 'caption' => 'Diagnose anzeigen', 'onClick' => 'echo SEM_GetDiagnostics($id);'],
             ['type' => 'Button', 'caption' => 'Lernmodell-Status anzeigen', 'onClick' => 'echo SEM_GetAnalyzerStatus($id);'],
+            ['type' => 'Button', 'caption' => 'Wärmepumpen-Stundenausblick anzeigen (nur Diagnose)', 'onClick' => 'echo SEM_GetHeatingOutlook($id);'],
             ['type' => 'Button', 'caption' => 'Prognosequalität anzeigen (ohne neue Archivabfrage)', 'onClick' => 'echo SEM_GetForecastQualityReport($id);'],
             ['type' => 'Button', 'caption' => 'Abgeschlossene Stunden jetzt vergleichen', 'onClick' => 'echo SEM_EvaluateForecastQuality($id);'],
             ['type' => 'Button', 'caption' => 'PV-Startzeitfenster fuer Waschmaschine und Trockner neu berechnen', 'onClick' => 'echo SEM_UpdateApplianceRecommendations($id);'],
             ['type' => 'Button', 'caption' => 'HTML-SDK-Dashboard: letzten Fehler anzeigen', 'onClick' => 'echo SEM_GetDashboardTransportDiagnostics($id);']
         ];
-        return json_encode(['elements' => $elements, 'actions' => $actions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return json_encode(SEMFormLayout::manager($elements, $actions), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 
     /** Fallback when the HTML-SDK transport itself fails. Callable from the instance form. */
@@ -329,6 +346,7 @@ class EnergyManager extends IPSModuleStrict
             'diagnostic'=>$diag, 'snapshot'=>$forecast, 'current'=>$live,
             'quality'=>$this->readQualityReportCached(),
             'applianceRecommendations'=>$this->cachedApplianceRecommendations(),
+            'heatingOutlook'=>json_decode($this->GetHeatingOutlook(), true),
             'uiLastError'=>json_decode($this->GetBuffer('UiLastError'), true)];
     }
 
@@ -373,6 +391,7 @@ class EnergyManager extends IPSModuleStrict
                 'recalculate' => json_decode($this->Recalculate(), true, 512, JSON_THROW_ON_ERROR),
                 'diagnostics' => json_decode($this->GetDiagnostics(), true, 512, JSON_THROW_ON_ERROR),
                 'analyzerStatus' => json_decode($this->GetAnalyzerStatus(), true, 512, JSON_THROW_ON_ERROR),
+                'heatingOutlook' => json_decode($this->GetHeatingOutlook(), true, 512, JSON_THROW_ON_ERROR),
                 'qualityReport' => json_decode($this->GetForecastQualityReport(), true, 512, JSON_THROW_ON_ERROR),
                 'evaluateQuality' => json_decode($this->EvaluateForecastQuality(), true, 512, JSON_THROW_ON_ERROR),
                 'applianceRecommendations' => json_decode($this->UpdateApplianceRecommendations(), true, 512, JSON_THROW_ON_ERROR),
@@ -589,6 +608,53 @@ class EnergyManager extends IPSModuleStrict
         return [$model, $info];
     }
 
+
+    /** Cached indicator diagnostics; never triggers an archive scan or a new forecast. */
+    public function GetHeatingOutlook(): string
+    {
+        $raw = $this->GetBuffer('HeatingOutlook');
+        return $raw !== '' ? $raw : $this->json([
+            'schemaVersion'=>SEMHeatingOutlook::SCHEMA_VERSION,
+            'status'=>'not_calculated', 'appliedToHouseForecast'=>false,
+            'appliedToSmartChargeBudget'=>false,
+            'note'=>'Stundenprognose neu berechnen; keine automatische Heizstrom-Aufschlagsberechnung.'
+        ]);
+    }
+
+    /** Read small completed Analyzer summaries ONCE per scheduled forecast. */
+    private function computeHeatingOutlook(array $snapshot, array $diag, int $at): array
+    {
+        if (!$this->ReadPropertyBoolean('HeatingOutlookEnabled')) {
+            return ['schemaVersion'=>1,'status'=>'disabled', 'slots'=>[],
+                'appliedToHouseForecast'=>false,'appliedToSmartChargeBudget'=>false];
+        }
+        $id = $this->ReadPropertyInteger('EnergyAnalyzerInstance');
+        if ($id <= 0 || !function_exists('IPS_InstanceExists') || !IPS_InstanceExists($id)) {
+            return ['schemaVersion'=>1,'status'=>'analyzer_missing','slots'=>[],
+                'appliedToHouseForecast'=>false,'appliedToSmartChargeBudget'=>false];
+        }
+        if (!function_exists('SEA_GetThermalProfile') || !function_exists('SEA_GetHeatCyclesProfile')) {
+            return ['schemaVersion'=>1,'status'=>'analyzer_export_missing','slots'=>[],
+                'appliedToHouseForecast'=>false,'appliedToSmartChargeBudget'=>false];
+        }
+        $thermal = json_decode(SEA_GetThermalProfile($id), true, 512, JSON_THROW_ON_ERROR);
+        $cycles = json_decode(SEA_GetHeatCyclesProfile($id), true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($thermal) || !is_array($cycles)) {
+            throw new RuntimeException('Wärmeausblick: Analyseprofile sind keine JSON-Objekte');
+        }
+        $outlook = SEMHeatingOutlook::build($snapshot,
+            (array)($diag['heatingOutlookTemperatures'] ?? []), $thermal, $cycles,
+            $at, $this->ReadPropertyInteger('HeatingOutlookMinContextHours'),
+            $this->ReadPropertyInteger('HeatingOutlookMinElectricCycles'),
+            $this->ReadPropertyInteger('HeatingOutlookMaxAgeDays'),
+            isset($diag['hotWaterMeasuredC']) && is_numeric($diag['hotWaterMeasuredC'])
+                ? (float)$diag['hotWaterMeasuredC'] : null,
+            isset($diag['hotWaterTargetC']) && is_numeric($diag['hotWaterTargetC'])
+                ? (float)$diag['hotWaterTargetC'] : null);
+        $outlook['analyzerInstanceId'] = $id;
+        return $outlook;
+    }
+
     /** Candidate scan is read-only. No implicit source selection. */
     public function Discover(): string
     {
@@ -634,6 +700,33 @@ class EnergyManager extends IPSModuleStrict
             ]));
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastStatus', (string) $snapshot['status']);
+            // Outlook never modifies the SEM v1 snapshot and must never block SmartCharge.
+            try {
+                $outlook = $this->computeHeatingOutlook($snapshot, $diag, $started);
+                // ForecastQuality stores the evidence percentage BEFORE the
+                // hour starts. Later thermal classification uses fresh archive
+                // aggregates; no look-ahead or retrofit of old predictions.
+                foreach (($outlook['slots'] ?? []) as $thermalSlot) {
+                    if (($thermalSlot['status'] ?? '') !== 'supported_indicator') { continue; }
+                    $at = (int)($thermalSlot['startTs'] ?? 0);
+                    if ($at > 0 && $at % 3600 === 0
+                        && is_numeric($thermalSlot['heatingIndicatorSharePct'] ?? null)) {
+                        $qualityBaseline[$at]['thermalSignalSharePct'] =
+                            (float)$thermalSlot['heatingIndicatorSharePct'];
+                        $qualityBaseline[$at]['thermalSourceSignature'] = $this->thermalQualitySignature();
+                    }
+                }
+                $this->SetBuffer('HeatingOutlook', $this->json($outlook));
+                $this->SetValue('HeatingOutlook', $this->json($outlook));
+            } catch (Throwable $outlookError) {
+                $outlook = ['schemaVersion'=>1,'status'=>'error','message'=>$outlookError->getMessage(),
+                    'appliedToHouseForecast'=>false,'appliedToSmartChargeBudget'=>false];
+                $this->SetBuffer('HeatingOutlook', $this->json($outlook));
+                $this->SetValue('HeatingOutlook', $this->json($outlook));
+                if (method_exists($this, 'SendDebug')) {
+                    $this->SendDebug('Heizungs-Ausblick', $outlookError->getMessage(), 0);
+                }
+            }
             // Separately computed read-only programme guidance. Never block
             // SmartCharge's unchanged forecast if appliance data is invalid.
             try { $this->computeApplianceRecommendations($snapshot); }
@@ -667,6 +760,8 @@ class EnergyManager extends IPSModuleStrict
             $this->SetValue('ForecastStatus', 'error');
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastSnapshot', $this->json($this->unavailable('smartcharge-main', 'calculation_failed')));
+            $this->SetBuffer('HeatingOutlook', $this->json(['status'=>'forecast_unavailable','appliedToHouseForecast'=>false]));
+            $this->SetValue('HeatingOutlook', $this->json(['status'=>'forecast_unavailable','appliedToHouseForecast'=>false]));
             $this->SetBuffer('ApplianceRecommendations', $this->json(['status'=>'forecast_unavailable']));
             $this->SetValue('ApplianceRecommendations', $this->json(['status'=>'forecast_unavailable']));
             $this->SetValue('CurrentPowerSnapshot', $this->json(['measuredAt' => time(), 'status' => 'unavailable', 'reason' => 'calculation_failed']));
@@ -783,6 +878,18 @@ class EnergyManager extends IPSModuleStrict
         $this->SetValue('ForecastQualityReport', $this->json($this->readQualityReportCached()));
         $this->pushDashboardState();
         return $this->json(['status'=>'ok', 'note'=>'Nur Prognose-Vergleichshistorie geleert. Archiv und EnergyAnalyzer unverändert.']);
+    }
+
+    /** Separate source signature to avoid resetting older Haus/PV quality scores. */
+    private function thermalQualitySignature(): string
+    {
+        return hash('sha256', $this->json([
+            'flow' => $this->ReadPropertyInteger('FlowTemperatureVariable'),
+            'flowScale' => $this->ReadPropertyFloat('FlowTemperatureScale'),
+            'return' => $this->ReadPropertyInteger('ReturnTemperatureVariable'),
+            'returnScale' => $this->ReadPropertyFloat('ReturnTemperatureScale'),
+            'outside' => $this->ReadPropertyInteger('OutsideTemperatureVariable')
+        ]));
     }
 
     private function qualitySignature(): string
@@ -946,13 +1053,16 @@ class EnergyManager extends IPSModuleStrict
         // Explicit whitelist: only raw W standard variables. Missing archive
         // series do not produce a fake zero or a success metric.
         $defs = [
-            'houseW' => [$this->ReadPropertyInteger('HousePowerVariable'), $this->ReadPropertyFloat('HousePowerScale'), 60000.0],
-            'wallboxW' => [$this->ReadPropertyInteger('WallboxPowerVariable'), 1.0, 25000.0],
-            'pvW' => [$this->ReadPropertyInteger('PvCurrentVariable'), $this->ReadPropertyFloat('PvCurrentScale'), 60000.0]
+            'houseW' => [$this->ReadPropertyInteger('HousePowerVariable'), $this->ReadPropertyFloat('HousePowerScale'), 0.0, 60000.0],
+            'wallboxW' => [$this->ReadPropertyInteger('WallboxPowerVariable'), 1.0, 0.0, 25000.0],
+            'pvW' => [$this->ReadPropertyInteger('PvCurrentVariable'), $this->ReadPropertyFloat('PvCurrentScale'), 0.0, 60000.0],
+            'flowC' => [$this->ReadPropertyInteger('FlowTemperatureVariable'), $this->ReadPropertyFloat('FlowTemperatureScale'), 10.0, 90.0],
+            'returnC' => [$this->ReadPropertyInteger('ReturnTemperatureVariable'), $this->ReadPropertyFloat('ReturnTemperatureScale'), 10.0, 90.0],
+            'outsideC' => [$this->ReadPropertyInteger('OutsideTemperatureVariable'), 1.0, -55.0, 65.0]
         ];
         $wanted = array_fill_keys($hours, true);
         $actuals = [];
-        foreach ($defs as $role => [$id, $scale, $maxW]) {
+        foreach ($defs as $role => [$id, $scale, $minVal, $maxVal]) {
             if (!$this->isVariable($id) || !is_finite($scale) || $scale <= 0) { continue; }
             if (function_exists('AC_GetAggregationType')) {
                 try { if (AC_GetAggregationType($archive, $id) !== 0) { continue; } }
@@ -977,10 +1087,13 @@ class EnergyManager extends IPSModuleStrict
                 $min = isset($record['Min']) && is_numeric($record['Min']) ? (float)$record['Min'] * $scale : $avg;
                 $max = isset($record['Max']) && is_numeric($record['Max']) ? (float)$record['Max'] * $scale : $avg;
                 if ($duration < 1800 || !is_finite($avg) || !is_finite($min) || !is_finite($max) ||
-                    $avg < -0.5 || $avg > $maxW || $min < -0.5 || $max > $maxW) { continue; }
-                $actuals[$ts][$role] = max(0.0, $avg);
+                    $avg < $minVal || $avg > $maxVal || $min < $minVal || $max > $maxVal) { continue; }
+                $actuals[$ts][$role] = $avg;
             }
         }
+        $thermalSignature = $this->thermalQualitySignature();
+        foreach ($actuals as &$hour) { $hour['thermalSourceSignature'] = $thermalSignature; }
+        unset($hour);
         return $actuals;
     }
 
@@ -1113,6 +1226,7 @@ class EnergyManager extends IPSModuleStrict
         $invalid = 0;
         [$analyzerModel, $analyzerInfo] = $this->readAnalyzerModel($now);
         $sourceCounts = [];
+        $heatingOutlookTemperatures = [];
         $safety = max(0, $this->ReadPropertyInteger('SafetyMarginW'));
         $firstEnd = (int) ((floor($now / 3600) + 1) * 3600);
         for ($start = $now, $end = $firstEnd; $start < $horizonEnd && count($slots) < 25; $start = $end, $end += 3600) {
@@ -1129,6 +1243,11 @@ class EnergyManager extends IPSModuleStrict
             }
             $futureWeather = $this->lookupTemperature($weatherSlots, $start, $end);
             $temp = $futureWeather ?? (($start-$now) < 3600 ? $outsideNow : null);
+            $heatingOutlookTemperatures[] = [
+                'startTs'=>$start,'endTs'=>$end,'tempC'=>$temp,
+                'source'=>$futureWeather !== null ? 'hourly_weather_forecast'
+                    : ($temp !== null ? 'current_outside_measurement' : null)
+            ];
             $house = $this->estimateHouse($history, $start, $houseCurrent, $temp, $outdoorHistory, $hotWaterNow, $hotWaterHistory, $flowHistory);
             $baselineHouseW = $house['value'];
             // Deliberately no 24-hour extrapolation from the CURRENT outside temperature.
@@ -1301,6 +1420,7 @@ class EnergyManager extends IPSModuleStrict
             'pvJsonTopLevelKeys' => is_array($pv) ? array_slice(array_keys($pv), 0, 30) : [],
             'pvJsonFirstSlotKeys' => is_array($pv) && isset($this->findSlotList($pv)[0]) && is_array($this->findSlotList($pv)[0]) ? array_slice(array_keys($this->findSlotList($pv)[0]), 0, 30) : [],
             'parsedWeatherSlots' => count($weatherSlots), 'measuredOutsideC' => $outsideNow,
+            'heatingOutlookTemperatures'=>$heatingOutlookTemperatures,
             'hotWaterC' => $hotWaterNow, 'hotWaterMeasuredC' => $hotWaterMeasured,
             'hotWaterTemperaturePlausible' => $hotWaterPlausible,
             'hotWaterTargetC' => $hotWaterTarget,

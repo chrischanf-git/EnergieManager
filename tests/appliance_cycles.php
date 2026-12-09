@@ -123,8 +123,22 @@ $check = json_decode($m->CheckSources(), true);
 assert($check['sources']['WasherPower']['sourceCount']===2);
 assert($check['sources']['GridPower']['usable']===true);
 $form=json_decode($m->GetConfigurationForm(), true, 512, JSON_THROW_ON_ERROR);
+$flatNames=[];
+$collectFormNames = static function (array $nodes) use (&$collectFormNames, &$flatNames): void {
+    foreach ($nodes as $node) {
+        if (isset($node['name']) && in_array($node['type'] ?? '',
+            ['SelectVariable','SelectInstance','NumberSpinner','CheckBox','ValidationTextBox','List','Select'], true)) {
+            $flatNames[] = $node['name'];
+        }
+        if (isset($node['items']) && is_array($node['items'])) {
+            $collectFormNames($node['items']);
+        }
+    }
+};
+$collectFormNames($form['elements']);
+
 foreach (['GridPowerVariable', 'WasherPowerVariable', 'DryerPowerVariable', 'WasherStartW', 'DryerStartW'] as $key) {
-    assert(count(array_filter($form['elements'], static fn($e): bool=>($e['name']??'')===$key))===1);
+    assert(count(array_filter($flatNames, static fn($name): bool=>$name===$key))===1);
 }
 $agg=[];
 for ($i=0; $i < 35; $i++) {

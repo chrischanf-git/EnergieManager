@@ -1,3 +1,32 @@
+
+# Symcon EnergyManager / EnergyAnalyzer 0.3.13
+
+## Neu – getrennte Seiten und kompakte Instanzkonfiguration
+
+Die HTML-SDK-Kacheln besitzen jetzt thematische Einzelseiten statt einer einzigen
+lange Ergebnisseite. Fortschrittsbalken und passende Analysieren-Schaltflächen
+stehen auf den jeweiligen Analyse-Seiten nebeneinander; auch das klassische
+Symcon-Konfigurationsformular kombiniert fünf ProgressBars mit Startknöpfen.
+Einstellungen lassen sich bereichsweise bearbeiten, ohne vorhandene
+Eigenschaftsnamen, Quellenzuordnungen oder Analyse-Checkpoints zu ändern.
+
+Der alte stündliche Heizungs-/Warmwasserkontext bleibt als **Referenz für den
+Wärmepumpen-Stundenausblick** erhalten; die neuere 5-Minuten-Zyklenerkennung
+übernimmt die detaillierte Ereigniserkennung. Grobe Warmwasser-Zählwerte aus
+der Stundenanalyse sind nur noch diagnostisch.
+
+Einordnung und Installationshinweise: `docs/v0.3.13-ui-and-thermal-context.md`.
+
+---
+
+# Symcon EnergyManager / EnergyAnalyzer 0.3.12
+
+**Neu: Heizungs-Wetter-Kontext als eigener 24-Stunden-Ausblick in der EnergyManager-Kachel** – baut auf den bereits abgeschlossenen 17.000+ historischen Hausstunden und der Wärme-Kontextanalyse auf. Vergleicht vorausgesagte Außentemperatur + Tageszeit mit historischen eindeutig klassifizierbaren Heiz-/Ruhe-Stunden und zeigt eine **gesonderte** elektrische Energie-Referenz je bestätigtem Heizereignis (sofern ausreichend 5-Minuten-Zyklen vorhanden). Eine Heizung läuft nicht mit fixer W-Leistung; die prozentuale Klassifikationsquote ist **keine gemessene Einschaltwahrscheinlichkeit**. Die bestehende Prognosequalitätsprüfung führt nun einen **prospektiven Vergleich** des vorher gespeicherten Heizindikators mit den später archivierten Vor-/Rücklauf- und Außentemperaturmitteln durch (Brier-Fehler je 1/6/24h Vorlauf); für die meisten neuen Tage liegen diese Werte zunächst noch nicht vor. Das Projekt nutzt diese Information erstmals für einen stundenweisen Diagnoseausblick, jedoch **noch nicht zum Addieren von Heizstrom** zum bereits wetteradjustierten Hausmodell: Erst ein fairer Prognose/Ist-Vergleich erlaubt eine belastbare Kalibrierung.
+
+**Update ohne Analyse-Reset:** Bestehende EnergyAnalyzer- und EnergyManager-Instanzen erhalten. Hauptanalyse, Wärmekontext, 5-Minuten-Zyklen, Waschprofile NICHT zurücksetzen. Im EnergyManager einmal Prognose neu berechnen, dann unter „Diagramme & Ergebnisse → Wärmepumpen-Stundenausblick“ ansehen oder `SEM_GetHeatingOutlook(instanzId)` aufrufen. Neuer Cache `HeatingOutlook` (Stringvariable); normaler `SEM_GetForecast(..., 'smartcharge-main')` und das Flex-Budget bleiben unverändert. Historische Dateien werden nicht noch einmal gescannt; **kein Gerätebefehl**. Mehr: [`docs/v0.3.12-heating-outlook.md`](docs/v0.3.12-heating-outlook.md).
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.11
 
 **Neu: Hausleistung und Wärmeverlauf zeitlich verbinden.** Die separate, fortsetzbare

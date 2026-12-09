@@ -54,6 +54,29 @@
     #sem-live-status{font-size:11px}
     .sem-modal{position:relative;background:var(--surface2);border:1px solid var(--green);padding:16px;border-radius:12px;margin:12px 0}.sem-searchbar{display:flex;gap:8px;flex-wrap:wrap}.sem-searchbar input{flex:1;min-width:120px}.sem-search-result{display:flex;gap:9px;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.sem-search-result span{min-width:0;font-size:12px}
     .sem-mini{display:inline-block;padding:2px 6px;border-radius:5px;color:var(--muted);font-size:11px;background:var(--surface2)}
+    .sem-pages{display:flex;flex-wrap:wrap;gap:6px;padding:9px 14px;background:var(--surface);border-bottom:1px solid var(--line)}
+    .sem-pages button{padding:9px 13px;border:1px solid transparent;color:var(--muted);background:transparent;min-height:43px}
+    .sem-pages button.active{background:#234235;color:var(--text);border-color:#44775b;font-weight:700}
+    .sem-page-select-wrap{display:none;padding:10px 12px;background:var(--surface);border-bottom:1px solid var(--line)}
+    .sem-page-select-wrap label{display:block;color:var(--muted);font-size:12px;margin-bottom:5px}
+    .sem-page-select-wrap select,.sem-section-picker select{background:#111c17;color:var(--text);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:8px;width:100%;font-size:15px}
+    .sem-progress-inline{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:15px;align-items:center;margin:14px 0}
+    .sem-progress-inline .sem-progress{margin:8px 0}
+    .sem-progress-inline button{white-space:normal;min-width:145px}
+    .sem-progress-line{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap;font-size:13px;font-weight:650}
+    .sem-progress-percent{color:var(--green);font-variant-numeric:tabular-nums}
+    .sem-section-picker{margin:6px 0 16px;max-width:680px}
+    .sem-section-picker label{display:block;margin-bottom:7px;color:var(--muted);font-size:12px}
+    .sem-section-heading{font-size:17px;font-weight:730;margin:16px 0}
+    .sem-advanced{border:1px solid var(--line);border-radius:10px;margin:12px 0;padding:8px;background:var(--surface)}
+    .sem-advanced summary{cursor:pointer;padding:7px;font-weight:650;color:var(--muted)}
+    .sem-advanced .sem-grid{padding:9px 4px}
+    .sem-summary-tip{color:var(--muted);font-size:12px;margin:7px 0 12px}
+    .sem-actions details{grid-column:1/-1;border:1px solid var(--line);border-radius:10px;padding:8px;background:var(--surface)}
+    .sem-actions details summary{cursor:pointer;font-weight:700;padding:10px;color:var(--text)}
+    .sem-action-group{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:9px;padding:7px}
+    @media(max-width:730px){.sem-pages{display:none}.sem-page-select-wrap{display:block}}
+    @media(max-width:460px){.sem-progress-inline{grid-template-columns:1fr}.sem-progress-inline button{width:100%}}
     @media(max-width:520px){.sem-top{padding:14px}.sem-title{font-size:19px}.sem-body{padding:10px}.sem-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.sem-card{padding:11px}.sem-kpi-value{font-size:21px}.sem-form-fields{grid-template-columns:1fr}.sem-tabs button{padding:10px}}
     @media(prefers-reduced-motion:no-preference){.sem-root button,.sem-root summary{transition:border-color .15s,background .15s}}
   </style>
@@ -61,19 +84,31 @@
     <div><div class="sem-mark">SY-Electric · Energieanalyse</div><div class="sem-title" id="sem-title">Energieübersicht</div><div class="sem-sub" id="sem-subtitle">Lese-Modus · keine Geräte werden geschaltet</div></div>
     <div class="sem-row"><span class="sem-badge" id="sem-status"><span class="sem-dot partial"></span>Keine Daten</span><span class="sem-small" id="sem-live-status">Automatische Aktualisierung wird vorbereitet</span><button type="button" id="sem-refresh" title="Daten und Konfiguration vom Symcon-Server neu laden">↻ Aktualisieren</button></div>
   </header>
-  <nav class="sem-tabs" id="sem-tabs" aria-label="Ansichten">
-    <button type="button" class="active" data-tab="overview">Übersicht</button>
-    <button type="button" data-tab="analysis">Diagramme &amp; Ergebnisse</button>
-    <button type="button" data-tab="settings">Einstellungen</button>
-    <button type="button" data-tab="actions">Werkzeuge</button>
-  </nav>
+  <nav class="sem-pages" id="sem-tabs" aria-label="Seiten des Moduls"></nav>
+  <div class="sem-page-select-wrap"><label for="sem-page-select">Bereich auswählen</label><select id="sem-page-select" aria-label="Bereich auswählen"></select></div>
   <div class="sem-body">
     <div id="sem-notice" role="status" aria-live="polite"></div>
     <div id="sem-error-detail" hidden aria-live="assertive"></div>
     <section id="sem-view-overview" class="sem-panel"></section>
-    <section id="sem-view-analysis" class="sem-panel" hidden></section>
-    <section id="sem-view-settings" class="sem-panel" hidden><div id="sem-search-layer"></div><div class="sem-form" id="sem-config"></div><div class="sem-config-actions"><button type="button" class="primary" id="sem-save">Änderungen übernehmen</button><button type="button" id="sem-discard">Verwerfen</button><span class="sem-unsaved" id="sem-dirty"></span></div></section>
-    <section id="sem-view-actions" class="sem-panel" hidden><p class="sem-small">Analyse- und Diagnosefunktionen der Instanzkonfiguration. Archivdaten und fremde Geräte werden nicht verändert.</p><div class="sem-actions" id="sem-actions"></div><div id="sem-response"></div></section>
+    <section id="sem-view-forecast" class="sem-panel" hidden></section>
+    <section id="sem-view-outlook" class="sem-panel" hidden></section>
+    <section id="sem-view-recommendations" class="sem-panel" hidden></section>
+    <section id="sem-view-quality" class="sem-panel" hidden></section>
+    <section id="sem-view-archive" class="sem-panel" hidden></section>
+    <section id="sem-view-weather" class="sem-panel" hidden></section>
+    <section id="sem-view-thermal" class="sem-panel" hidden></section>
+    <section id="sem-view-cycles" class="sem-panel" hidden></section>
+    <section id="sem-view-appliances" class="sem-panel" hidden></section>
+    <section id="sem-view-diagnostics" class="sem-panel" hidden></section>
+    <section id="sem-view-settings" class="sem-panel" hidden>
+      <div id="sem-search-layer"></div><div class="sem-form" id="sem-config"></div>
+      <div class="sem-config-actions"><button type="button" class="primary" id="sem-save">Änderungen übernehmen</button><button type="button" id="sem-discard">Verwerfen</button><span class="sem-unsaved" id="sem-dirty"></span></div>
+    </section>
+    <section id="sem-view-actions" class="sem-panel" hidden>
+      <p class="sem-small">Diagnosen und manuelle Prüfungen. Die wichtigsten Analyseschritte lassen sich direkt neben den Fortschrittsanzeigen auf ihren Seiten starten.</p>
+      <div class="sem-actions" id="sem-actions"></div><div id="sem-response"></div>
+    </section>
+    <section id="sem-view-analysis" class="sem-panel" hidden aria-hidden="true"></section>
   </div>
   <script>
     (function(){
@@ -120,8 +155,32 @@
         catch(e){clearPending();showError('Aktion konnte nicht gesendet werden: '+(e?.message||String(e)),{action,requestId,typ:'Browser-/SDK-Fehler'});return false;}
       }
       function objectLabel(value){if(value===null||value===undefined)return '–';return typeof value==='string'?value:JSON.stringify(value);}
-      function setTab(name){tab=name;root.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['overview','analysis','settings','actions'].forEach(v=>node('sem-view-'+v).hidden=v!==name);if(name==='settings')renderSettings();}
-      root.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));
+      const pageDefs=kind==='manager'?
+        [['overview','Übersicht'],['forecast','Stundenprognose'],['outlook','Wärmepumpe'],['recommendations','Waschzeiten'],['quality','Prognosequalität'],['diagnostics','Diagnose'],['settings','Einstellungen'],['actions','Werkzeuge']]:
+        [['overview','Übersicht'],['archive','Haus & Archiv'],['weather','Wetter'],['thermal','Heizkontext'],['cycles','Heizzyklen'],['appliances','Waschen / Trocknen'],['diagnostics','Datenqualität'],['settings','Einstellungen'],['actions','Werkzeuge']];
+      const pageIds=['overview','forecast','outlook','recommendations','quality','archive','weather','thermal','cycles','appliances','diagnostics','settings','actions'];
+      let settingsCategory=0;
+      function setTab(name){
+        if(!pageDefs.some(([id])=>id===name))name='overview';
+        tab=name;
+        root.querySelectorAll('[data-tab]').forEach(b=>{
+          b.classList.toggle('active',b.dataset.tab===name);
+          b.setAttribute('aria-current',b.dataset.tab===name?'page':'false');
+        });
+        node('sem-page-select').value=name;
+        pageIds.forEach(v=>node('sem-view-'+v).hidden=v!==name);
+        if(name==='settings')renderSettings();
+      }
+      function initNavigation(){
+        const nav=node('sem-tabs'),sel=node('sem-page-select');
+        pageDefs.forEach(([id,label])=>{
+          const b=elm('button','',label);b.type='button';b.dataset.tab=id;
+          b.addEventListener('click',()=>setTab(id));nav.append(b);
+          const option=elm('option','',label);option.value=id;sel.append(option);
+        });
+        sel.addEventListener('change',()=>setTab(sel.value));
+      }
+      initNavigation();
       node('sem-refresh').addEventListener('click',()=>{if(Object.keys(dirty).length && !confirm('Ungespeicherte Eingaben verwerfen und neu laden?'))return;send('refresh',{full:true});});
       node('sem-save').addEventListener('click',()=>{if(!Object.keys(dirty).length){notice('Keine Änderungen vorhanden.');return;}if(!confirm(Object.keys(dirty).length+' Konfigurationseinträge in Symcon speichern?'))return;send('save',{revision:state.revision,changes:dirty});});
       node('sem-discard').addEventListener('click',()=>{if(Object.keys(dirty).length&&!confirm('Alle ungespeicherten Eingaben verwerfen?'))return;dirty={};renderSettings();notice('Eingaben verworfen.');});
@@ -160,6 +219,8 @@
           const learn=diag.analyzer||ov.analyzer||{};
           const learned=learn.status==='active'?'Aktiv':learn.status==='disabled'?'Aus':learn.status==='ready'?'Bereit':'Fallback';
           g.append(card('Lernmodell',learned,'',''+fmt(learn.usedSlots)+' Prognosestunden mit Archivprofil'));
+          const heat=ov.heatingOutlook||{};
+          g.append(card('Wärmekontext · Vorschau',fmt(heat.supportedHours),'belegte Stunden','Nur historischer Heizindikator; keine zusätzliche Last im SmartCharge-Budget.'));
           const q=ov.quality||{},q1=q.horizons?.['1']||{},qhouse=q1.house||{};
           g.append(card('Prognosefehler Haus',qhouse.MAEW!==null&&qhouse.MAEW!==undefined?fmt(qhouse.MAEW,0):'–','W MAE',
             (qhouse.n||0)+' abgeschlossene Stunden mit Archivvergleich'));
@@ -167,23 +228,14 @@
             'Lernmodell mit derzeit '+fmt(learn.normalizedHouseHours??learn.pairedWallboxHours)+' verwertbaren Stunden ohne Wallbox (von '+fmt(learn.trainedHouseHours)+' Hausstunden). '+
             'Vor dem Einbau: '+fmt(learn.preWallboxHours)+' h ohne Wallbox. Nach dem Einbau: '+fmt(learn.pairedWallboxHours)+' h mit echter Wallbox-Messung. Fehlende neuere Werte gelten NICHT als 0 W.'));
           if(learn.enabled&&learn.status==='fallback')box.append(elm('div','sem-alert','Lernmodell nicht verwendet: '+(learn.rejectionReason||'Noch keine geeigneten Stunden')+'. Kurzzeitprognose weiterhin aktiv.'));
-          box.append(g);box.append(elm('div','sem-small','Messwerte bei Aktualisieren neu gelesen · Stand: '+date(live.measuredAt)));showIssues(box,snap.issues);
+          const mainGrid=elm('div','sem-grid'),otherGrid=elm('div','sem-grid');
+          Array.from(g.children).forEach((item,index)=>([0,1,2,5,6,9].includes(index)?mainGrid:otherGrid).append(item));
+          box.append(mainGrid);
+          const detail=elm('details','sem-advanced');
+          detail.append(elm('summary','','Weitere Livewerte, Geräte und Prognosestatus'),otherGrid);
+          box.append(detail);
+          box.append(elm('div','sem-small','Messwerte bei Aktualisieren neu gelesen · Stand: '+date(live.measuredAt)));showIssues(box,snap.issues);
           renderFlowSchematic(box,live);
-          addSection(box,'Stundenprognose');renderForecastChart(box,snap.slots||[]);
-          const suggested=ov.applianceRecommendations||{};
-          const suggestedExpired=!suggested.forecastValidUntil || Date.now()>suggested.forecastValidUntil*1000;
-          addSection(box,'PV-Startfenster · Waschmaschine / Trockner');
-          for(const [key,name] of [['washer','Waschmaschine'],['dryer','Trockner']]){
-            const device=suggested.devices?.[key]||{};const candidate=(device.recommendations||[])[0];
-            if(candidate && !suggestedExpired)box.append(card(name+' · beste Startzeit',date(candidate.startTs),
-              fmt(candidate.pvSharePct,1)+' % des typischen Energiebedarfs durch freies PV-Budget',
-              'Unverbindlich, keine Steuerung. '+fmt(device.cycles)+' Programme ausgewertet.'));
-            else box.append(elm('div','sem-note',name+': '+(device.reason||
-              (suggestedExpired?'Erst die Stundenprognose aktualisieren':
-               device.status==='no_meaningful_pv_window'?'Derzeit kein geeignetes PV-Zeitfenster':
-               device.status==='insufficient_programmes'?'Noch zu wenige erkannte Programme':
-               'Noch keine PV-Empfehlung verfuegbar'))));
-          }
           const b=elm('div','sem-row');b.style.marginTop='12px';const rec=elm('button','primary','Prognose neu berechnen');rec.addEventListener('click',()=>send('recalculate'));b.append(rec,elm('span','sem-small','Letzte Berechnung: '+date(diag.builtAt)));box.append(b);
           if(diag.storageConfigured===false)box.append(elm('div','sem-alert','Speicherplanung ist unvollständig – kein flexibles Budget freigeben.'));
         }else{
@@ -202,16 +254,29 @@
           const fm=ov.forecastModel||{};
           g.append(card('Lernmodell',fm.status==='partial'?'Im Aufbau':fm.status==='not_started'?'Noch nicht bereit':'Vorhanden','', 'Hausstunden: '+fmt(fm.houseSamples)));
           g.append(card('Ohne Wallbox gelernt',fmt(fm.withoutWallboxSamples),'Stunden','davon '+fmt(fm.beforeWallboxHours)+' h vor Einbau und '+fmt(fm.measuredWallboxHours)+' h mit gemessener Wallbox'));
-          box.append(g);showProgress(box,hist,'Archiv-Fortschritt');showProgress(box,ap,'Geräte-Fortschritt');
-          if(thermal.status && thermal.status!=='not_started')showProgress(box,thermal,'Thermische Kontextanalyse');
-          addSection(box,'Durchschnittlicher Tagesverlauf');renderHourlyChart(box,hist.hourly||{});
-          const b=elm('div','sem-row');b.style.marginTop='12px';
-          const a=elm('button','primary','Nächsten Archivabschnitt analysieren');a.addEventListener('click',()=>send('process'));b.append(a);
-          const c=elm('button','','Gerätezyklen analysieren');c.addEventListener('click',()=>send('processAppliances'));b.append(c);
-          const d=elm('button','','Wärmekontext analysieren');d.addEventListener('click',()=>send('thermalNext'));b.append(d);box.append(b);
+          box.append(g);
+          box.append(elm('p','sem-summary-tip','Die einzelnen Analysen liegen auf eigenen Seiten. Dort befindet sich der Startknopf direkt neben dem zugehörigen Fortschritt.'));
         }
       }
-      function showProgress(parent,data,label){const start=Number(data.rangeStart||0),current=Number(data.processedUntil||0),end=Number(data.targetEnd||0);const ratio=end>start?Math.max(0,Math.min(1,(current-start)/(end-start))):0;const div=elm('div','sem-card');div.style.marginTop='12px';div.append(elm('div','sem-row',label+' · '+fmt(ratio*100,1)+' %'));const bg=elm('div','sem-progress');const fill=elm('span');fill.style.width=(ratio*100).toFixed(1)+'%';bg.append(fill);div.append(bg,elm('div','sem-small',date(current)+' / '+date(end)));parent.append(div);}
+      function showProgress(parent,data,label,action){
+        const start=Number(data.rangeStart||0),current=Number(data.processedUntil||0),end=Number(data.targetEnd||0);
+        const completed=data.status==='completed';
+        const ratio=completed?1:(end>start?Math.max(0,Math.min(1,(current-start)/(end-start))):0);
+        const percent=fmt(ratio*100,1);
+        const wrap=elm('div','sem-card sem-progress-inline');
+        const left=elm('div');const line=elm('div','sem-progress-line');
+        line.append(elm('span','',label),elm('span','sem-progress-percent',percent+' %'));
+        const progress=elm('div','sem-progress');progress.setAttribute('role','progressbar');
+        progress.setAttribute('aria-label',label);progress.setAttribute('aria-valuemin','0');
+        progress.setAttribute('aria-valuemax','100');progress.setAttribute('aria-valuenow',(ratio*100).toFixed(1));
+        const fill=elm('span');fill.style.width=(ratio*100).toFixed(1)+'%';progress.append(fill);
+        left.append(line,progress,elm('div','sem-small',end>start?'Bis '+date(current)+' · Ziel '+date(end):'Noch keine Analyse gestartet'));
+        wrap.append(left);
+        if(action){const b=elm('button',completed?'':'primary',completed?'↻ Weiter prüfen':'▶ Analysieren');
+          b.type='button';b.title=label+' – nächsten Abschnitt starten';
+          b.addEventListener('click',()=>send(action));wrap.append(b);}
+        parent.append(wrap);
+      }
       function chart(parent, data, series, title, labels){const cardEl=elm('div','sem-card');cardEl.append(elm('h3','',title));if(!data.length){cardEl.append(elm('p','sem-muted','Noch keine auswertbaren Daten vorhanden.'));parent.append(cardEl);return;}
         const legend=elm('div','sem-legend');series.forEach((s,i)=>{const span=elm('span',s.id==='pv'?'pv':s.id==='flex'?'flex':'',s.label);span.style.setProperty('--sem-color',s.color);legend.append(span);});cardEl.append(legend);
         const w=800,h=240,l=48,r=13,t=12,b=34,values=series.flatMap(s=>data.map(row=>Number(row[s.key])).filter(Number.isFinite));let max=Math.max(100, ...values.filter(x=>x>=0));max=Math.ceil(max/500)*500;const NS='http://www.w3.org/2000/svg';const svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.classList.add('sem-chart');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);const xx=i=>l+(data.length===1?.5:i/(data.length-1))*(w-l-r),yy=v=>t+(1-Math.max(0,v)/max)*(h-t-b);
@@ -236,13 +301,46 @@
             {field:'Letzter Archivstand',value:learn.modelAgeDays!==null?fmt(learn.modelAgeDays,1)+' Tage alt':'nicht vorhanden'},
             {field:'Grund für Fallback',value:learn.rejectionReason||'–'}]);
           const slots=(snap.slots||[]).map(s=>({time:date(s.startTs),pv:fmt(s.pvW),house:fmt(s.houseW),storage:fmt(s.storageChargeW),free:fmt(s.availableFlexibleW),quality:s.valid?'✓ '+s.quality:'– ungültig',method:s.houseForecastSource==='analyzer_blend'?'Lernmodell ('+fmt(s.houseTrainingSamples)+' h)':s.houseForecastSource||'–'}));
-          table(box,[['time','Beginn'],['pv','PV (W)',true],['house','Haus (W)',true],['method','Haus-Methode'],['storage','Speicher (W)',true],['free','Flexibel (W)',true],['quality','Qualität']],slots);
+          const hourDetails=elm('details','sem-advanced');
+          hourDetails.append(elm('summary','','Alle '+slots.length+' Stundenwerte anzeigen'));
+          table(hourDetails,[['time','Beginn'],['pv','PV (W)',true],['house','Haus (W)',true],['method','Haus-Methode'],['storage','Speicher (W)',true],['free','Flexibel (W)',true],['quality','Qualität']],slots);
+          box.append(hourDetails);
+          addSection(box,'Wärmepumpen-Stundenausblick · unabhängige Diagnose');
+          const heat=ov.heatingOutlook||{};
+          const heatStats=elm('div','sem-grid');
+          heatStats.append(card('Wetterstunden',fmt(heat.hoursWithWeather),'mit Temperatur'));
+          heatStats.append(card('Heizindikator · gut belegt',fmt(heat.supportedHours),'Stunden','Nur klar klassifizierte historische Heiz-/Ruhe-Stunden'));
+          heatStats.append(card('Weniger Vergleichswerte',fmt(heat.limitedHours),'Stunden'));
+          heatStats.append(card('Elektrisch bestätigte Muster',fmt(heat.hoursWithElectricalReference),'Stunden mit Ereignisreferenz','Geschätzte kWh pro HEIZEREIGNIS, nicht pro Stunde'));
+          box.append(heatStats);
+          if(heat.status==='context_unavailable' || heat.status==='analyzer_missing' || heat.status==='analyzer_export_missing'){
+            box.append(elm('div','sem-alert','Der Ausblick ist noch nicht verfügbar: '+heat.status+'. EnergyAnalyzer-Zuordnung und abgeschlossene Stunden-Kontextanalyse kontrollieren. Die Hausprognose läuft unverändert weiter.'));
+          } else if(heat.status==='error'){
+            box.append(elm('div','sem-alert sem-error','Heizungsausblick: '+(heat.message||'Fehler beim Einlesen der Diagnose.')));
+          } else if(heat.status==='disabled'){
+            box.append(elm('div','sem-note','Die neue Heizungs-Vorschau ist in den Einstellungen deaktiviert.'));
+          }
+          if(heat.dhwDemandMeasuredNow===true)box.append(elm('div','sem-alert','Warmwasser IST liegt aktuell mindestens 4 K unter SOLL. Das ist nur ein momentaner Bedarfsindikator, keine sichere Vorhersage des Verdichterstarts.'));
+          const heatStatus={supported_indicator:'gut belegt',limited_indicator:'wenige Daten',no_exact_group:'keine Vergleichsgruppe',insufficient_classified_hours:'zu wenig Heiz-/Ruhe-Daten',outside_classification_range:'außerhalb Trainingsbereich',weather_missing:'Wetter fehlt',context_not_ready:'Heizungskontext nicht bereit'};
+          table(box,[['time','Beginn'],['temp','Außen °C',true],['source','Wetterquelle'],['classified','Vergleich h',true],['share','Heizindikator %',true],['contrast','Haus-Kontrast W',true],['electric','Heizereignis kWh',true],['quality','Belegqualität']],
+            (heat.slots||[]).map(row=>({time:date(row.startTs),temp:fmt(row.outsideC,1),source:row.temperatureSource==='hourly_weather_forecast'?'Stundenprognose':row.temperatureSource==='current_outside_measurement'?'Aktueller Istwert':'–',classified:fmt(row.classifiedHours),
+              share:row.heatingIndicatorSharePct===null?'–':fmt(row.heatingIndicatorSharePct,1),
+              contrast:fmt(row.houseContextDifferenceW,0),
+              electric:row.electricalCycleReference?fmt(row.electricalCycleReference.meanEstimatedKWh,2)+(row.electricalCycleReference.provisional?'*':''):'–',
+              quality:heatStatus[row.status]||row.status||'–'})),'Noch keine Wärmekontext-Stunden berechnet.');
+          box.append(elm('div','sem-small','Die Prozente sind ausschließlich der Heizindikator-Anteil UNTER eindeutig klassifizierten Archivstunden, keine Wahrscheinlichkeit eines Starts. Haus-Kontrast ist eine Korrelation und nicht gemessene Verdichterleistung. * = 5-Minuten-Zyklenerkennung noch unvollständig. Kein Wärmepumpenaufschlag und keine Änderung am PV-/SmartCharge-Budget.'));
           addSection(box,'Vorhersage gegen gemessenen Archivverbrauch');
           const quality=ov.quality||{},horizons=quality.horizons||{};
-          box.append(elm('div','sem-small','Prognosen werden vor der jeweiligen Stunde eingefroren; nach Stundenende mit der archivierten Istleistung verglichen. 1h / 6h / 24h Vorlauf. Die Auswertung startet nach dem Update neu, frühere Prognosen werden nicht rückwirkend erfunden.'));
+          box.append(elm('div','sem-small','Prognosen werden vor der jeweiligen Stunde eingefroren; nach Stundenende mit der archivierten Istleistung verglichen. 1h / 6h / 24h Vorlauf. Bestehende Haus-/PV-Qualität bleibt erhalten; neue Heizindikator-Vergleiche werden erst nach diesem Update vorwärts erfasst.'));
           table(box,[['name','Vorlauf'],['samples','Haus-Stunden',true],['mae','Haus-MAE W',true],['rmse','Haus-RMSE W',true],['bias','Bias W',true],['pvN','PV-Stunden',true],['pvMae','PV-MAE W',true]],
             ['1','6','24'].map(h=>({name:h+' h',samples:horizons[h]?.house?.n??0,mae:fmt(horizons[h]?.house?.MAEW,0),
               rmse:fmt(horizons[h]?.house?.RMSEW,0),bias:fmt(horizons[h]?.house?.biasW,0),pvN:horizons[h]?.pv?.n??0,pvMae:fmt(horizons[h]?.pv?.MAEW,0)})));
+          addSection(box,'Heizindikator · Vorhersage gegen spätere Temperaturmessungen');
+          table(box,[['lead','Vorlauf'],['n','Klar klassifizierte h',true],['predicted','Vorhergesagt %',true],['actual','Beobachtet %',true],['score','Brier-Fehler',true]],
+            ['1','6','24'].map(h=>{const x=horizons[h]?.thermalIndicator||{};return {
+                lead:h+' h', n:x.n??0, predicted:fmt(x.averagePredictedIndicatorPct,1),
+                actual:fmt(x.observedHeatingSharePct,1), score:fmt(x.brierScore,3)};}));
+          box.append(elm('div','sem-small','Nur vor Stundenbeginn gespeicherte Indikator-Prognosen und später archivierbare eindeutige Heiz-/Ruhe-Stunden (Vorlauf, Rücklauf, Außen). Der Brier-Wert bewertet die Konditionalquote nur auf diesen Stunden: kleiner ist besser. Wenige Messpaare und stündliche Temperaturmittel sind nicht ausreichend für eine automatische Verdichter- oder Stromprognose.'));
           const rr=quality.recent||[];
           chart(box,rr,[{key:'houseActualW',label:'Haus Ist',color:'#b8dafb'},
               {key:'housePredictedW',label:'Haus Prognose',color:'#e4c47f'}],
@@ -298,12 +396,13 @@
             {name:'Analyse komplett',value:model.analysisCompleted?'Ja':'Nein'},
             {name:'WW-Temperaturanstiegsstunden',value:fmt(model.thermalIndicators?.warmWaterRisingHours)}]);
           box.append(elm('div','sem-small','Lernmodelle sind statistische Profile, keine gemessenen Verdichterlaufzeiten. Nur bei genügend historischen Stunden und passenden Messpunkten in die SmartCharge-Prognose eingebunden.'));
+          showProgress(box,hist,'Hauptarchiv · Verbrauchsprofil','process');
           addSection(box,'Verbrauchsmuster');renderHourlyChart(box,hist.hourly||{});
           addSection(box,'Wetter und Hausverbrauch');const bins=linked.temperatureBins||[];
           table(box,[['range','Außentemperatur'],['count','Stunden',true],['houseW','Hausmittel W',true],['baseW','Ohne Wasch/Trockner W',true]],bins);
-          if(linked.status && linked.status!=='not_started')showProgress(box,linked,'Wetter-Verknüpfung');
-          addSection(box,'Wärmepumpen- und Warmwasserkontext');
-          box.append(elm('div','sem-small','Stundenweise verknüpfte Archivmessungen. Vorlauf-/Rücklauf-Differenzen und Warmwasseranstieg sind nur Indikatoren – KEINE gemessene Verdichterlaufzeit. Andere Verbraucher bleiben im Hauswert enthalten. Der EnergyManager addiert daraus keine feste Wärmepumpenleistung.'));
+          showProgress(box,linked,'Wetter-Verknüpfung','linked');
+          addSection(box,'Heizungs-Stundenkontext · Basis für den Ausblick');
+          box.append(elm('div','sem-small','Stundenweise Referenzanalyse für den Wärmepumpen-Ausblick. Vorlauf-/Rücklauf-Differenzen und Warmwasseranstieg sind nur Indikatoren – KEINE gemessene Verdichterlaufzeit. Andere Verbraucher bleiben im Hauswert enthalten. Der EnergyManager addiert daraus keine feste Wärmepumpenleistung.'));
           const t=elm('div','sem-grid');
           t.append(card('Haus & Außentemperatur',fmt(thermal.pairedHouseOutsideHours),'gepaarte Stunden'));
           t.append(card('Haus ohne Wallbox',fmt(thermal.normalizedHouseHours),'Stunden'));
@@ -316,10 +415,16 @@
           t.append(card('Vergleich im gleichen Temperaturband',
             thermal.estimatedHeatingContextDifferenceW===null||thermal.estimatedHeatingContextDifferenceW===undefined?'–':fmt(thermal.estimatedHeatingContextDifferenceW,0),'W Differenz',
             'Statistische Korrelation – keine Wärmepumpen-Leistungsmessung'));
-          box.append(t);
+          const main=elm('div','sem-grid');
+          const extra=elm('div','sem-grid');
+          Array.from(t.children).forEach((item,index)=>([0,4,6,8].includes(index)?main:extra).append(item));
+          box.append(main);
+          const advanced=elm('details','sem-advanced');
+          advanced.append(elm('summary','','Weitere Kennzahlen des Stundenkontexts'));
+          advanced.append(extra);box.append(advanced);
           if(thermal.status==='not_started')box.append(elm('div','sem-note','Unter Werkzeuge → „Wärmepumpen-Kontext analysieren“ starten. Dieser Analyseweg ist unabhängig vom bereits fertigen Verbrauchsmodell.'));
           else if(thermal.status==='error')box.append(elm('div','sem-alert sem-error',thermal.message||'Thermischen Zwischenstand prüfen.'));
-          else showProgress(box,thermal,'Wärmepumpen-Kontext · unabhängig vom Gesamtarchiv');
+          showProgress(box,thermal,'Heizungs-Stundenkontext','thermalNext');
           if((thermal.outsideBands||[]).length){
             addSection(box,'Hausverbrauch ohne Wallbox nach Außentemperatur');
             table(box,[['range','Außenbereich'],['hours','Stunden',true],['house','Hausmittel W',true]],
@@ -334,6 +439,7 @@
           box.append(elm('div','sem-small','Vorlaufanstieg und Abkühlspur sind Temperaturindikatoren, KEINE gemessene Verdichterlaufzeit. 5-Minuten-Raster bedeutet nicht automatisch 5-Minuten-Rohdaten. Neue Auswertung trennt Zeit bis zur Erkennungsschwelle, Temperaturspur bis zur Abkühlung und Zuverlässigkeit der zugrundeliegenden Rohmesswerte.'));
           if(heatCycles.status==='upgrade_required'){
             box.append(elm('div','sem-alert sem-error','Erkennungsversion geändert: Alte Zykluszeiten (häufig 100/160 Minuten) sind nicht als Verdichterlaufzeit verwendbar. Bitte nur „Heiz-/WW-Zyklen zurücksetzen“ und diese Auswertung neu starten. Hauptanalyse und Heizungs-Stundenkontext behalten!'));
+            showProgress(box,heatCycles,'Heiz-/WW-Zyklen (5 Minuten)',null);
           }else{
             const hc=elm('div','sem-grid');
             hc.append(card('Heizzyklen · Verdacht',fmt(heatCycles.heating?.cycles),'Ereignisse'));
@@ -352,12 +458,16 @@
             hc.append(card('Heizen: Ø Energie pro bestätigtem Zyklus',fmt(heatCycles.heating?.meanEstimatedElectricalEnergyKWh,2),'kWh geschätzt'));
             hc.append(card('Warmwasser: Strom-Zusammenhang',fmt(heatCycles.dhw?.electricallyCorroboratedCycles),'Zyklen'));
             hc.append(card('Warmwasser: Ø Energie pro bestätigtem Zyklus',fmt(heatCycles.dhw?.meanEstimatedElectricalEnergyKWh,2),'kWh geschätzt'));
-            box.append(hc);
+            const cycleMain=elm('div','sem-grid'),cycleMore=elm('div','sem-grid');
+            Array.from(hc.children).forEach((item,index)=>([0,1,3,8,9,10,11,13].includes(index)?cycleMain:cycleMore).append(item));
+            box.append(cycleMain);
             if(heatCycles.status==='not_started')
               box.append(elm('div','sem-note','Unter Werkzeuge → „Heiz-/WW-Zyklen (5 min) analysieren“ starten. Hauptanalyse bleibt unverändert.'));
             else if(heatCycles.status==='error')
               box.append(elm('div','sem-alert sem-error',heatCycles.message||'Fehler beim Lesen des Heizzyklus-Zwischenstands.'));
-            else showProgress(box,heatCycles,'Heiz-/WW-Zyklen · eigene Rohdatenanalyse');
+            showProgress(box,heatCycles,'Heiz-/WW-Zyklen (5 Minuten)','heatCyclesNext');
+            const extraCycle=elm('details','sem-advanced');
+            extraCycle.append(elm('summary','','Weitere Zykluskennzahlen und Messbelege'),cycleMore);box.append(extraCycle);
             if(heatCycles.validFlowPoints>0){
               box.append(elm('div','sem-small','Vorlauf-Rohwert höchstens 5 min alt: '+fmt(heatCycles.flowFresh5minPercent,1)+' % der 5-min-Rasterpunkte · älter als 15 min: '+fmt(heatCycles.flowHeldOver15minPercent,1)+' % · längster vorgetragener Messwert: '+fmt(heatCycles.maxFlowHoldMinutes,0)+' min. Lange Vorträge machen kurze Heizzyklen unsicher.'));
             }
@@ -400,6 +510,7 @@
             }
           }
           addSection(box,'Waschmaschine und Trockner');
+          showProgress(box,app,'Geräteprogramme · Rohdatenanalyse','processAppliances');
           table(box,[['name','Gerät'],['cycles','Programme',true],['avgKWh','Ø Energie kWh',true],['avgMinutes','Ø Minuten',true]],[
             {name:'Waschmaschine',cycles:app.washer?.cycles,avgKWh:fmt(app.washer?.meanEnergyKWh,2),avgMinutes:fmt(app.washer?.meanDurationMinutes,1)},
             {name:'Trockner',cycles:app.dryer?.cycles,avgKWh:fmt(app.dryer?.meanEnergyKWh,2),avgMinutes:fmt(app.dryer?.meanDurationMinutes,1)}]);
@@ -444,8 +555,25 @@
       function renderList(box,f){const label=elm('label','',f.caption);box.append(label);const rows=listRows(f);const wrap=elm('div','sem-table-wrap');const t=elm('table','sem-table');const thead=elm('thead'),tr=elm('tr');(f.columns||[]).forEach(c=>tr.append(elm('th','',c.caption||c.name)));tr.append(elm('th','','Aktion'));thead.append(tr);t.append(thead);const tbody=elm('tbody');rows.forEach((row,index)=>{const r=elm('tr');(f.columns||[]).forEach(c=>{const td=elm('td');let ctrl;const type=c.edit?.type||'ValidationTextBox';if(type==='Select'){ctrl=elm('select');(c.edit.options||[]).forEach(o=>{const opt=elm('option','',o.caption);opt.value=o.value;ctrl.append(opt);});ctrl.value=String(row[c.name]??c.add??'');}
           else{ctrl=elm('input');ctrl.type=type==='NumberSpinner'||type==='SelectVariable'?'number':'text';ctrl.step=type==='NumberSpinner'?(Number(c.edit?.digits||0)>0?'any':'1'):'1';ctrl.value=String(row[c.name]??c.add??'');}
           ctrl.setAttribute('aria-label',f.caption+' '+c.caption+' Zeile '+(index+1));ctrl.addEventListener('change',()=>{const copy=listRows(f).map(x=>({...x}));copy[index][c.name]=(ctrl.type==='number'?Number(ctrl.value):ctrl.value);changed(f,copy);});td.append(ctrl);if(type==='SelectVariable'){const find=elm('button','','⌕');find.type='button';find.title='Variable suchen';find.addEventListener('click',()=>openSearch(f.name,index,c.name));td.append(find);}r.append(td);});const td=elm('td');const del=elm('button','warn','Entfernen');del.type='button';del.addEventListener('click',()=>{const copy=listRows(f).filter((_,i)=>i!==index);changed(f,copy);renderSettings();});td.append(del);r.append(td);tbody.append(r);});t.append(tbody);wrap.append(t);box.append(wrap);const add=elm('button','','+ Zeile hinzufügen');add.type='button';add.addEventListener('click',()=>{const copy=listRows(f).map(x=>({...x}));const row={};(f.columns||[]).forEach(c=>row[c.name]=c.add??'');copy.push(row);changed(f,copy);renderSettings();});box.append(add);}
-      function renderSettings(){const panel=node('sem-config');panel.textContent='';(state.sections||[]).forEach((section,index)=>{const d=elm('details');d.open=index===0;const summary=elm('summary','',section.title+' · '+section.fields.length+' Felder');d.append(summary);const inner=elm('div','sem-form-inner');const grid=elm('div','sem-form-fields');section.fields.forEach(f=>grid.append(fieldView(f)));inner.append(grid);(section.notes||[]).slice(0,7).forEach(msg=>inner.append(elm('p','sem-note',msg)));d.append(inner);panel.append(d);});dirtyCount();}
+      function renderSettings(){
+        const panel=node('sem-config');panel.textContent='';const sections=state.sections||[];
+        if(!sections.length){panel.append(elm('p','sem-muted','Keine Einstellungen verfügbar.'));return;}
+        settingsCategory=Math.max(0,Math.min(sections.length-1,settingsCategory));
+        const picker=elm('div','sem-section-picker'),lab=elm('label','','Einstellungsbereich');
+        const select=elm('select');select.setAttribute('aria-label','Einstellungsbereich auswählen');
+        sections.forEach((section,i)=>{const opt=elm('option','',section.title);opt.value=String(i);select.append(opt);});
+        select.value=String(settingsCategory);
+        select.addEventListener('change',()=>{settingsCategory=Number(select.value);renderSettings();});
+        picker.append(lab,select);panel.append(picker);
+        const section=sections[settingsCategory];
+        panel.append(elm('h2','sem-section-heading',section.title));
+        const grid=elm('div','sem-form-fields');section.fields.forEach(f=>grid.append(fieldView(f)));
+        panel.append(grid);
+        (section.notes||[]).slice(0,2).forEach(msg=>panel.append(elm('p','sem-note',msg)));
+        dirtyCount();
+      }
       const commands=kind==='manager'?[['ping','Verbindung testen','Prüft den bidirektionalen Symcon-HTML-SDK-Kanal.'],['discover','Quellen suchen','Passende Symcon-Datenquellen anzeigen.'],['adopt','Gefundene Quellen übernehmen','Nur leere Felder füllen – bestehende Zuordnungen bleiben.'],['recalculate','Prognose berechnen','Die nächste Stundenprognose aktualisieren.'],['diagnostics','Prognose-Diagnose','Status, Quellen und Datenqualität anzeigen.'],['analyzerStatus','Lernmodell-Status','Prüfen, ob ein historisches Modell genutzt wird oder warum der Fallback aktiv bleibt.'],
+        ['heatingOutlook','Wärmepumpen-Stundenausblick anzeigen','Letzte aus Archivkontext und Wetter gebildete Heizindikatoren, ohne Archivabfrage, Leistungsaufschlag oder Steuerung.'],
         ['qualityReport','Prognosequalität anzeigen','Bereits gespeicherte Vergleichswerte ohne Archivabfrage.'],
         ['evaluateQuality','Abgeschlossene Stunden auswerten','Archiv-Istwerte nur für fällige Stunden lesen (maximal 24 Stunden pro Schritt).'],
         ['applianceRecommendations','PV-Wasch-/Trocknerstartzeiten berechnen','Aktuelle Stundenprognose und bereits erkannte Programmprofile vergleichen; keine Schaltbefehle.'],
@@ -458,14 +586,77 @@
         ['resetHeatCycles','Nur Heiz-/WW-Zyklen zurücksetzen','Löscht ausschließlich die neue 5-Minuten-Zyklenanalyse und ihren Checkpoint.'],
         ['processAppliances','Geräte-Programme analysieren','Rohdaten für Waschmaschine und Trockner auswerten.'],['applianceProfile','Geräteanalyse anzeigen','Energie, Laufzeit und Anzahl erkannter Programme.'],['resetLinked','Wetteranalyse zurücksetzen','Nur verknüpfte Wetterstatistik löschen.'],['resetAppliances','Geräteprofile zurücksetzen','Nur erkannte Wasch-/Trockengänge löschen.'],['reset','Alle Archivprofile zurücksetzen','Historisches Lernprofil zurücksetzen; Archiv bleibt unverändert.']];
       const dangerous=new Set(['adopt','reset','resetQuality','resetAppliances','resetLinked','resetThermal','resetHeatCycles']);
-      function renderActions(){const panel=node('sem-actions');panel.textContent='';commands.forEach(([id,label,desc])=>{const wrap=elm('div','sem-action');const info=elm('div');info.append(elm('b','',label),elm('p','',desc));const b=elm('button',dangerous.has(id)?'warn':'',id==='process'||id==='recalculate'?'▶ Start':'Ausführen');b.type='button';b.addEventListener('click',()=>{if(dangerous.has(id)&&!confirm(label+'? Archivdaten und Geräte bleiben unverändert.'))return;send(id,{confirmed:dangerous.has(id)});});wrap.append(info,b);panel.append(wrap);});}
+      function renderActions(){
+        const panel=node('sem-actions');panel.textContent='';
+        const groups=kind==='manager'?[['Prognose und Verbindung',['ping','recalculate','diagnostics','analyzerStatus','heatingOutlook']],
+          ['Qualitätsprüfung und Auswertung',['qualityReport','evaluateQuality','updateRecommendations']],
+          ['Quellen und Einstellungen',['discover','adopt']],
+          ['Zurücksetzen',['resetQuality']]]:[
+          ['Verbindung und Quellendiagnose',['ping','storageDiagnostics','checkSources','wallboxBoundary','findCandidates','findAlternatives']],
+          ['Analyseergebnisse',['profile','forecastModel','quality','linkedProfile','thermalProfile','heatCyclesProfile','applianceProfile']],
+          ['Analyse manuell starten',['process','linked','thermalNext','heatCyclesNext','processAppliances']],
+          ['Gezielt zurücksetzen',['resetLinked','resetThermal','resetHeatCycles','resetAppliances','reset']]];
+        const all=new Map(commands.map(c=>[c[0],c]));
+        const renderOne=(list)=>{const group=elm('div','sem-action-group');list.forEach(id=>{
+          const c=all.get(id);if(!c)return;const [action,label,desc]=c;
+          const wrap=elm('div','sem-action'),info=elm('div');
+          info.append(elm('b','',label),elm('p','',desc));
+          const b=elm('button',dangerous.has(action)?'warn':'',action==='process'||action==='recalculate'?'▶ Start':'Ausführen');
+          b.type='button';b.addEventListener('click',()=>{
+            if(dangerous.has(action)&&!confirm(label+'? Archivdaten und Geräte bleiben unverändert.'))return;
+            send(action,{confirmed:dangerous.has(action)});
+          });wrap.append(info,b);group.append(wrap);
+        });return group;};
+        groups.forEach(([title,ids],i)=>{const d=elm('details');d.open=i===0;
+          d.append(elm('summary','',title),renderOne(ids));panel.append(d);});
+      }
       function openSearch(field,row=null,col=null){searchTarget={field,row,col};setTab('settings');const box=node('sem-search-layer');box.textContent='';const pane=elm('div','sem-modal');pane.append(elm('b','','Symcon-Objekt suchen · '+field));const bar=elm('div','sem-searchbar');const input=elm('input');input.type='search';input.placeholder='Name, Pfad oder Variablen-ID';const b=elm('button','primary','Suchen');b.type='button';const results=elm('div');const go=()=>{if(input.value.trim().length<2){notice('Mindestens 2 Zeichen eingeben.');return;}send('search',{field,query:input.value});};b.addEventListener('click',go);input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();go();}});const close=elm('button','','Schließen');close.type='button';close.addEventListener('click',()=>{searchTarget=null;box.textContent='';});bar.append(input,b,close);pane.append(bar,results);box.append(pane);input.focus();}
       function showSearchResults(response){const pane=node('sem-search-layer').querySelector('.sem-modal');if(!pane)return;const results=pane.lastChild;results.textContent='';if(!response.matches?.length){results.append(elm('p','sem-small','Keine passenden Objekte gefunden.'));return;}response.matches.forEach(item=>{const r=elm('div','sem-search-result');r.append(elm('span','',item.path));const pick=elm('button','', '#'+item.id+' übernehmen');pick.type='button';pick.addEventListener('click',()=>{const f=state.sections.flatMap(s=>s.fields).find(x=>x.name===searchTarget.field);if(!f)return;if(searchTarget.row===null)changed(f,Number(item.id));else{const copy=listRows(f).map(x=>({...x}));copy[searchTarget.row][searchTarget.col]=Number(item.id);changed(f,copy);}searchTarget=null;node('sem-search-layer').textContent='';renderSettings();notice('Variable #'+item.id+' ausgewählt – bitte Änderungen speichern.');});r.append(pick);results.append(r);});if(response.limited)results.append(elm('p','sem-small','Nur die ersten 45 Treffer angezeigt. Suche einschränken.'));}
+      /** Move whole result sections to dedicated pages without rebuilding content or event listeners. */
+      function distributePages(){
+        const routes=kind==='manager'?{
+          'Aktuelle Energie & Speicher':'overview','Energiefluesse und Messpunkte':'overview',
+          'Prognose der nächsten Stunden':'forecast','Lernmodell / historische Quellen':'forecast',
+          'Wärmepumpen-Stundenausblick · unabhängige Diagnose':'outlook',
+          'Vorhersage gegen gemessenen Archivverbrauch':'quality',
+          'Heizindikator · Vorhersage gegen spätere Temperaturmessungen':'quality',
+          'Gegenprobe · lernendes Modell gegenüber Kurzzeit-Fallback':'quality',
+          'PV-Startzeitfenster':'recommendations',
+          'Unverbindliche Wasch-/Trockner-Startzeiten':'recommendations','Quellen- und Prognosediagnose':'diagnostics'
+        }:{
+          'Historische Analyse':'overview','Lernmodell für die Hausverbrauchsprognose':'archive',
+          'Verbrauchsmuster':'archive','Wetter und Hausverbrauch':'weather',
+          'Heizungs-Stundenkontext':'thermal',
+          'Hausverbrauch ohne Wallbox nach Außentemperatur':'thermal',
+          'Neue Wärmepumpen-Zyklenerkennung':'cycles',
+          'Erkannte Heiz-/WW-Phasen nach Jahres- und Tageszeit':'cycles',
+          'Elektrisch bestätigte Phasen nach Außentemperatur':'cycles',
+          'Waschmaschine und Trockner':'appliances','Qualität der Archivdaten':'diagnostics'
+        };
+        const gathered=[];
+        for(const source of [node('sem-view-overview'),node('sem-view-analysis')]){
+          let destination='overview';
+          for(const child of Array.from(source.children)){
+            if(child.tagName==='H2'&&child.classList.contains('sem-section')){
+              const found=Object.entries(routes).find(([heading])=>child.textContent?.startsWith(heading));
+              destination=found?found[1]:'diagnostics';
+            }
+            gathered.push([destination,child]);
+          }
+        }
+        pageIds.filter(x=>!['settings','actions'].includes(x)).forEach(p=>node('sem-view-'+p).textContent='');
+        for(const [destination,child] of gathered){node('sem-view-'+destination).append(child);}
+        for(const [page,label] of pageDefs){
+          if(['overview','settings','actions'].includes(page))continue;
+          const target=node('sem-view-'+page);
+          if(!target.children.length)target.append(elm('p','sem-note','Für diesen Bereich liegen noch keine Ergebnisse vor.'));
+        }
+      }
       function render(rebuildSettings=false){
         node('sem-title').textContent=kind==='manager'?'EnergyManager':'EnergyAnalyzer';
         node('sem-subtitle').textContent=(kind==='manager'?'Prognose & Energieflüsse':'Archiv, Wärmepumpe und Geräteprofile')+' · keine Gerätesteuerung';
         badge(kind==='manager'?overview().snapshot?.status:overview().history?.status);
-        renderOverview();renderAnalysis();renderActions();
+        renderOverview();renderAnalysis();distributePages();renderActions();
         // Do not destroy an actively edited form on every automatic snapshot update.
         if(tab==='settings' && rebuildSettings)renderSettings();
       }
