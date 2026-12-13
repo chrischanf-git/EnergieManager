@@ -72,7 +72,7 @@ final class SEMFormLayout
             ], $use(['EnableQualityFiltering','EnableRawCorrections','MaxRawChecksPerStep','MinRawCoveragePercent','PlausibilityOverrides']))),
             self::panel('07 · Heizungs- und Warmwasserkontext (Stunden)', array_merge([
                 $label('Weiterhin benötigt: liefert die nach Außentemperatur und Tageszeit klassifizierten Heiz-/Ruhe-Stunden für den Wärmepumpen-Stundenausblick. Andere Aufgabe als die 5-Minuten-Zyklen. Keine zusätzliche Heizleistung auf die Hauslast rechnen.')
-            ], $use(['AutoContinueThermal','ThermalChunkDays','ThermalUpdateMinutes']))),
+            ], $use(['ContinuousThermalLearning','ThermalRefreshMinutes','ThermalArchiveDelayMinutes','ThermalMaxHoursPerStep','AutoContinueThermal','ThermalChunkDays','ThermalUpdateMinutes']))),
             self::panel('08 · Heiz-/Warmwasserzyklen (5 Minuten)', array_merge([
                 $label('Erkennt kurze Temperaturanstiege und zeitgleiche elektrische Mehrleistung. Betriebsstundenwert ist ein Zähler; die Temperatur-Nachlaufzeit ist keine Verdichterlaufzeit.')
             ], $use(['HeatPumpHoursVariable','HeatPumpHoursScale','HeatCycleHeatingRiseK','HeatCycleDhwRiseK','HeatCycleDhwHysteresisK','HeatCycleElectricRiseW','HeatCycleMaxCycleMinutes','HeatCycleSampleMaxAgeMinutes','HeatCycleChunkHours','HeatCycleRawCapPerStep','AutoContinueHeatCycles','HeatCycleUpdateMinutes']))),
@@ -115,9 +115,10 @@ final class SEMFormLayout
             ]];
         }
         $startItems[] = $get('SEA_RefreshLearning');
+        $startItems[] = $get('SEA_RefreshThermalLearning');
         $actionList=[self::panel('Analyse starten · Fortschritt', $startItems, true)];
         $actionGroups=[
-            'Ergebnisse und Lernmodell'=>['SEA_GetLearningRefreshStatus','SEA_GetProfile','SEA_GetForecastModel','SEA_GetLinkedProfile','SEA_GetThermalProfile','SEA_GetHeatCyclesProfile','SEA_GetHeatCycleStorageStatus','SEA_GetApplianceProfile'],
+            'Ergebnisse und Lernmodell'=>['SEA_GetLearningRefreshStatus','SEA_GetThermalLearningRefreshStatus','SEA_GetProfile','SEA_GetForecastModel','SEA_GetLinkedProfile','SEA_GetThermalProfile','SEA_GetHeatCyclesProfile','SEA_GetHeatCycleStorageStatus','SEA_GetApplianceProfile'],
             'Datenquellen und Plausibilität'=>['SEA_CheckSources','SEA_GetWallboxBoundary','SEA_FindArchiveCandidates','SEA_FindArchiveAlternatives','SEA_GetQualityReport','SEA_GetArchiveStorageDiagnostics'],
             'Analyse gezielt zurücksetzen (Vorsicht)'=>['SEA_ResetLinkedAnalysis','SEA_ResetThermalAnalysis','SEA_ResetHeatCycles','SEA_ResetApplianceAnalysis','SEA_ResetAnalysis'],
             'Fehlerdiagnose'=>['SEA_GetDashboardTransportDiagnostics']

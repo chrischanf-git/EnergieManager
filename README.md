@@ -1,3 +1,31 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.21
+
+**Neue Ergebnisdarstellung:** Die HTML-SDK-Kacheln besitzen eine ruhigere, klar gegliederte Oberfläche. Jede Analyse hat eine eigene Seite, eine kurze Interpretation und gut lesbare Hauptkennzahlen. Der Fortschrittsbalken samt Analysieren-Schaltfläche steht oben. Detaillierte Prüfdaten, zusätzliche Warmwasser-Klassifikationen und die Langtabellen sind einklappbar. Die automatische UI-Aktualisierung und alle vorhandenen Aktionen bleiben erhalten.
+
+**PV-Reststunde nicht mehr grundlos unvollständig:** Der EnergyManager merkt sich die **gültigen vollständigen Stundenwerte aus SymconPVWetter** über einen Neustart hinweg. Eine Stunde, die zuvor in der Zukunft lag und jetzt die angebrochene Stunde ist, kann dadurch wiederverwendet werden. Optional sichert ein leichtgewichtiger Timer die tatsächliche PV-Leistung alle **2 Minuten** (1 bis 10 Min. einstellbar). Frische Messwerte begrenzen den gespeicherten Wert nach unten. Fehlt eine frühere Prognose, wird die aktuelle PV-Leistung mit deutlichem Abschlag ausschließlich für **den noch bevorstehenden Teil** der Stunde hochgerechnet. **Bereits erzeugte Energie zählt nicht noch einmal zum verfügbaren Budget.**
+
+Die Konfiguration bleibt erhalten. Das neue Attribut `PvCurrentHourHistory` enthält nur eine begrenzte Menge historischer Live-Messpunkte und gespeicherter Prognosestunden; das Modul erfordert keine zusätzliche Archivabfrage. Das neue Variablen-Ident `PvCurrentHourEstimate` und die Diagnose `SEM_GetDiagnostics()` → `pvCurrentHour` zeigen die Schätzmethode, zugrunde liegende Istleistung, frühere Prognose und erwartete Reststundenenergie. Die SmartCharge-v1-Struktur bleibt rückwärtskompatibel; im Prognose-Slot wird die optionale Quelle `pvForecastMethod` ergänzt.
+
+**Wichtig zur Gültigkeit:** Wenn die bisherigen vollständigen Stunden zulässig sind und die **einzige** Lücke die angebrochene Stunde war, kann `status` jetzt `ok` statt `partial` sein. Es handelt sich weiterhin um eine **konservative Schätzung**, keine garantierte PV-Leistung. Bei tatsächlich fehlenden, ungültigen oder veralteten Quellen bleiben die bisherigen Sicherheitsregeln und gegebenenfalls `partial`/`unavailable` erhalten. Kein Gerät wird vom EnergyManager geschaltet.
+
+**Update ohne Datenverlust:** GitHub-Dateien aktualisieren, Modulbibliothek aktualisieren; vorhandene Instanzen und alle Analyse-Checkpoints behalten. Im EnergyManager `PvCurrentVariable` (für diese Anlage **26684**) und `PvCurrentScale = 1` kontrollieren; neue Erfassung alle 2 Minuten aktivieren. Dann **Prognose neu berechnen**. `SEM_GetDiagnostics()` zeigt `pvCurrentHour.status`, `method`, `remainingAverageW` und `forecastCoverage`. Direkt nach dem Update steht noch kein früherer Stunden-Forecast im Cache; bei fehlender frischer PV-Messung kann der erste begonnene Stundenabschnitt daher weiterhin unbedeckt bleiben. Spätestens nach einer vollständigen Stundenverschiebung liegt bei gültiger PVWetter-Ausgabe ein zurückliegender Forecast vor.
+
+Technische Details und Testfälle: [`docs/v0.3.21-ui-and-current-pv-hour.md`](docs/v0.3.21-ui-and-current-pv-hour.md).
+
+---
+
+# Symcon EnergyManager / EnergyAnalyzer 0.3.20
+
+**Neu: Der Heizungs-Stundenkontext lernt wie das Hausverbrauchsmodell dauerhaft weiter.** Bisher blieb der eigenständige Heizungs- und Warmwasser-Kontext nach Abschluss bei 100 % und einem festen `targetEnd` stehen. Version 0.3.20 hängt alle **120 Minuten** (einstellbar) maximal **24 neue, vollständig archivierte Stunden** an den bestehenden statistischen A/B-Zwischenstand an; mit **120 Minuten Sicherheitsabstand** und Datenfreigabe erst, wenn sowohl Hausverbrauch als auch Außentemperatur im Archiv vorhanden sind. Das über 17.000 Stunden umfassende historische Modell, die Heiz-/Ruhegruppen und Warmwasserindikatoren bleiben erhalten; keine erneute mehrjährige Analyse und keine doppelte Anrechnung.
+
+In der EnergyAnalyzer-Kachel **Heizkontext** werden jetzt **letzter Archivstand, letzte automatische Prüfung und Prüfstatus** angezeigt. Der vorhandene Knopf am Fortschrittsbalken kann nach 100 % neue Stunden übernehmen. In der Instanzkonfiguration findet sich ein eigener aktivierter Timer **„Fertigen Heizungs-Stundenkontext dauerhaft automatisch nachlernen“** sowie ein manueller Knopf „Heizungs-Stundenkontext jetzt nachlernen“ und die neue Diagnose `SEA_GetThermalLearningRefreshStatus(31376)`.
+
+**Update ohne Reset**: ZIP-Inhalt im Repository aktualisieren, Modulbibliothek aktualisieren, Einstellung unter Heizungs-Kontext prüfen und einmal manuell nachlernen. Der Balken bleibt normalerweise bei 100 %, der Zeitpunkt `processedUntil` wandert weiter. Das Hausverbrauchsmodell, die getrennte 5-Minuten-Heizzyklusanalyse und der SmartCharge-JSON-Vertrag sind unverändert; keine Gerätesteuerung.
+
+Technik und Testnachweise: [`docs/v0.3.20-continuous-heating-context.md`](docs/v0.3.20-continuous-heating-context.md).
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.19
 
 **Neu: Das fertige Hausverbrauchs-Lernmodell lernt laufend weiter.** Bis 0.3.18 blieb das Archiv-Enddatum nach Erreichen von 100 % eingefroren; der Status `ready` bedeutete nur, dass die damalige Analyse vollständig war. Ab 0.3.19 prüft ein eigener Timer auf neue, **vollständig archivierte** Hausleistungsstunden und erweitert das vorhandene Lernmodell ohne Neustart. Standard: alle **120 Minuten**, **120 Minuten Sicherheitsabstand**, höchstens **24 Stunden** pro Durchlauf (bei Rückstand über mehrere Durchläufe). Neue Statistik wird im bewährten dauerhaften A/B-Checkpoint gesichert; keine doppelt gelernten Stunden. Letzter Datenstand und letzter Nachlern-Check stehen separat in der Visualisierung und den Diagnosevariablen.

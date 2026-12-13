@@ -18,6 +18,8 @@ for($i=0;$i<24;$i++){
         'forecast_power_w'=>4000,'valid'=>true];
 }
 $GLOBALS['mockValues'][101]=json_encode(['valid_for_automation'=>true,'hours'=>$hours]);
+// Intentionally test the *no cached hour and no live PV* failure path.
+$GLOBALS['__sem_attributes'][$m->InstanceID]['PvCurrentHourHistory']='';
 $m->Recalculate();
 $diag=json_decode($m->GetDiagnostics(),true,512,JSON_THROW_ON_ERROR);
 $forecast=json_decode($m->GetForecast('smartcharge-main'),true,512,JSON_THROW_ON_ERROR);

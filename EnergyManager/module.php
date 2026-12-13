@@ -7,6 +7,7 @@ declare(strict_types=1);
  * Read-only planning module. Dashboard actions affect only module settings and analysis.
  */
 require_once __DIR__ . '/../libs/VisualDashboard.php';
+require_once __DIR__ . '/../libs/CurrentHourPv.php';
 require_once __DIR__ . '/../libs/FormLayout.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
 require_once __DIR__ . '/../libs/HeatingOutlook.php';
@@ -43,6 +44,8 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterAttributeInteger('QualityLastEvaluationAt', 0);
         $this->RegisterPropertyInteger('PVForecastVariable', 0);
         $this->RegisterPropertyInteger('PvCurrentVariable', 0);
+        $this->RegisterPropertyInteger('PvCurrentCaptureMinutes', 2);
+        $this->RegisterAttributeString('PvCurrentHourHistory', '');
         $this->RegisterPropertyFloat('PvCurrentScale', 1.0);
         $this->RegisterPropertyInteger('PVValidVariable', 0);
         $this->RegisterPropertyInteger('HousePowerVariable', 0);
@@ -117,6 +120,7 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterPropertyInteger('UpdateMinutes', 15);
         $this->RegisterPropertyInteger('ForecastHours', 24);
         $this->RegisterTimer('RecalculateTimer', 0, 'SEM_Recalculate($_IPS["TARGET"]);');
+        $this->RegisterTimer('PvCurrentCaptureTimer', 0, 'SEM_CapturePvHour($_IPS["TARGET"]);');
         $this->RegisterVariableString('ForecastStatus', 'Prognosestatus', '', 10);
         $this->RegisterVariableString('ForecastDiagnostic', 'Prognosediagnose (JSON)', '', 20);
         $this->RegisterVariableString('ForecastSnapshot', 'Stundenprognose (JSON)', '', 30);
@@ -124,6 +128,7 @@ class EnergyManager extends IPSModuleStrict
         $this->RegisterVariableString('ForecastQualityReport', 'Prognosequalität (JSON, archivierte Istwerte)', '', 50);
         $this->RegisterVariableString('ApplianceRecommendations', 'Wasch- und Trockner-PV-Startfenster (nur Empfehlung, JSON)', '', 60);
         $this->RegisterVariableString('HeatingOutlook', 'Heizungsindikatoren der kommenden Stunden (nur Diagnose, JSON)', '', 70);
+        $this->RegisterVariableString('PvCurrentHourEstimate', 'PV-Reststunde: konservative Prognose (JSON)', '', 80);
     }
 
     public function ApplyChanges(): void
@@ -134,13 +139,16 @@ class EnergyManager extends IPSModuleStrict
                 ? INSTANCE_VISUALIZATION_TYPE_HTML_FULLSCREEN : 1);
         }
         $this->SetTimerInterval('RecalculateTimer', max(5, min(60, $this->ReadPropertyInteger('UpdateMinutes'))) * 60000);
+        $this->SetTimerInterval('PvCurrentCaptureTimer',
+            $this->ReadPropertyInteger('PvCurrentVariable') > 0
+                ? max(1, min(10, $this->ReadPropertyInteger('PvCurrentCaptureMinutes'))) * 60000 : 0);
         // No synchronous archive scan from ApplyChanges: first calculation is explicit or on timer.
     }
 
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.12 – Wärmepumpen-Stundenausblick (Simulationsdiagnose), lernende Prognose und PV-Startfenster. Wasch-/Wärmepumpenempfehlungen in Vorbereitung; KEINE Gerätesteuerung.'],
+            ['type' => 'Label', 'caption' => 'EnergyManager 0.3.21 – Auswertungen und Stundenprognose. Die aktuelle PV-Reststunde wird aus gespeichertem Forecast und konservativen PV-Istwerten geschätzt; keine Gerätesteuerung.'],
             ['type' => 'ExpansionPanel', 'caption' => '1. Vorhandene Module auswählen', 'items' => [
                 ['type' => 'Label', 'caption' => 'Hier die MODULINSTANZEN auswählen, nicht einzelne Messvariablen. PVWetter liefert die Erzeugungsprognose; SmartCharge wird bislang nur als Referenz gespeichert und nicht aktiv aufgerufen.'],
                 ['type' => 'SelectInstance', 'name' => 'PVWetterInstance', 'caption' => 'PVWetter: Instanz "DWD Wetter und PV"'],
@@ -151,6 +159,8 @@ class EnergyManager extends IPSModuleStrict
                 ['type' => 'SelectVariable', 'name' => 'PVForecastVariable', 'caption' => 'PVWetter: Stundenprognose als JSON (Pflicht)', 'validVariableTypes' => [3]],
                 ['type' => 'SelectVariable', 'name' => 'PvCurrentVariable', 'caption' => 'Aktuelle PV-Erzeugungsleistung als W (optional, z. B. Kostal PV Leistung ID 26684)', 'validVariableTypes' => [1,2]],
                 ['type' => 'NumberSpinner', 'name' => 'PvCurrentScale', 'caption' => 'Skalierungsfaktor PV-Istleistung: W=1, kW=1000', 'digits' => 3],
+                ['type' => 'NumberSpinner', 'name' => 'PvCurrentCaptureMinutes', 'caption' => 'PV-Istwert für die laufende Stunde sichern (Minuten, 1 bis 10)', 'minimum' => 1, 'maximum' => 10],
+                ['type' => 'Label', 'caption' => 'Gespeicherte vollständige PV-Prognosestunden werden in der folgenden laufenden Stunde wiederverwendet. Frische PV-Istwerte aus der konfigurierten Variable begrenzen die Schätzung konservativ. Ist beides nicht verfügbar, bleibt die Reststunde gesperrt. Kein zusätzlicher Archivscan.'],
                 ['type' => 'Label', 'caption' => 'Die Freigabevariable ist BOOLEAN (true/false) und gehört zur gleichen PVWetter-Instanz. Keine Ist-Tagesertrag- oder Validitätsvariable anderer Ausgaben auswählen.'],
                 ['type' => 'SelectVariable', 'name' => 'PVValidVariable', 'caption' => 'PVWetter: DWD_PV_LEISTUNG_24H_VALID (Pflicht)', 'validVariableTypes' => [0]],
                 ['type' => 'Label', 'caption' => 'Aktuelle Außentemperatur: echter Messwert in °C (bei dir: Sammler\KNX\Skripte\Heizung\Temperatur Steuerung). Für wetterabhängiges Lernen nach Möglichkeit Archivierung einschalten.'],
@@ -679,11 +689,45 @@ class EnergyManager extends IPSModuleStrict
         return $this->json(['adopted' => $changes, 'note' => 'Nur leere Felder wurden übernommen. Konfiguration ggf. neu öffnen.']);
     }
 
+    /**
+     * Cheap periodic sampling: reads exactly one Symcon live variable, no archive.
+     * The bounded history persists across restarts. Called from a 2-minute timer.
+     */
+    public function CapturePvHour(): string
+    {
+        $now = time();
+        $id = $this->ReadPropertyInteger('PvCurrentVariable');
+        if (!$this->isVariable($id)) {
+            return $this->json(['status'=>'no_pv_live_variable']);
+        }
+        $value = $this->numberValue($id, $this->ReadPropertyFloat('PvCurrentScale'));
+        $updatedAt = (int)(IPS_GetVariable($id)['VariableUpdated'] ?? 0);
+        if ($value === null || $value < 0 || $value > 60000 || $updatedAt <= 0
+            || $now - $updatedAt > 600 || $updatedAt > $now + 90) {
+            return $this->json(['status'=>'stale_or_invalid_live_pv', 'updatedAt'=>$updatedAt]);
+        }
+        $state = $this->readPvCurrentHourState();
+        $state = SEMCurrentHourPv::recordSample($state, $now, $value, $updatedAt);
+        $this->WriteAttributeString('PvCurrentHourHistory', $this->json($state));
+        return $this->json(['status'=>'ok', 'sampledAt'=>$now, 'powerW'=>$value]);
+    }
+
+    private function readPvCurrentHourState(): array
+    {
+        $sig = hash('sha256', $this->ReadPropertyInteger('PvCurrentVariable') . '|' .
+            $this->ReadPropertyFloat('PvCurrentScale') . '|' .
+            $this->ReadPropertyInteger('PVForecastVariable') . '|' .
+            $this->ReadPropertyFloat('PvPowerScale'));
+        return SEMCurrentHourPv::decode($this->ReadAttributeString('PvCurrentHourHistory'), $sig);
+    }
+
     /** Scheduled/heavy operation; never called by GetForecast. */
     public function Recalculate(): string
     {
         $started = time();
         try {
+            // Live capture is a one-variable read. No archive scans or extra weather fetches.
+            $this->CapturePvHour();
             [$snapshot, $diag, $qualityBaseline] = $this->buildForecast($started);
             $payload = $this->json($snapshot);
             $this->SetBuffer('Snapshot', $payload);
@@ -700,6 +744,7 @@ class EnergyManager extends IPSModuleStrict
             ]));
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
             $this->SetValue('ForecastStatus', (string) $snapshot['status']);
+            $this->SetValue('PvCurrentHourEstimate', $this->json($diag['pvCurrentHour'] ?? ['status'=>'unavailable']));
             // Outlook never modifies the SEM v1 snapshot and must never block SmartCharge.
             try {
                 $outlook = $this->computeHeatingOutlook($snapshot, $diag, $started);
@@ -759,6 +804,7 @@ class EnergyManager extends IPSModuleStrict
             $this->SetBuffer('Snapshot', '');
             $this->SetValue('ForecastStatus', 'error');
             $this->SetValue('ForecastDiagnostic', $this->json($diag));
+            $this->SetValue('PvCurrentHourEstimate', $this->json(['status'=>'unavailable','reason'=>'calculation_failed']));
             $this->SetValue('ForecastSnapshot', $this->json($this->unavailable('smartcharge-main', 'calculation_failed')));
             $this->SetBuffer('HeatingOutlook', $this->json(['status'=>'forecast_unavailable','appliedToHouseForecast'=>false]));
             $this->SetValue('HeatingOutlook', $this->json(['status'=>'forecast_unavailable','appliedToHouseForecast'=>false]));
@@ -1118,7 +1164,16 @@ class EnergyManager extends IPSModuleStrict
         if ($pvSlots === []) {
             $issues[] = 'pv_forecast_missing_or_unrecognized';
         }
-        $sources[] = $this->sourceInfo('pv', $pvID, $pvSlots !== [] && !in_array('pv_forecast_invalid', $issues, true));
+        $pvTrusted = $pvSlots !== [] && !array_intersect($issues,
+            ['pv_forecast_invalid','pv_forecast_not_approved_for_automation','pv_source_stale']);
+        $pvState = $this->readPvCurrentHourState();
+        $pvRestHour = SEMCurrentHourPv::estimate($pvState, $now);
+        if ($pvTrusted) {
+            $pvState = SEMCurrentHourPv::rememberForecast($pvState, $pvSlots, $now);
+            $this->WriteAttributeString('PvCurrentHourHistory', $this->json($pvState));
+            $pvRestHour = SEMCurrentHourPv::estimate($pvState, $now);
+        }
+        $sources[] = $this->sourceInfo('pv', $pvID, $pvTrusted);
 
         $houseId = $this->ReadPropertyInteger('HousePowerVariable');
         $history = $this->houseHourlyHistory($houseId, $now);
@@ -1237,6 +1292,12 @@ class EnergyManager extends IPSModuleStrict
             }
             $intervalIssues = [];
             $pvW = $this->lookupPower($pvSlots, $start, $end);
+            $pvMethod = $pvW === null ? null : 'hourly_weather_forecast';
+            if ($pvW === null && $start === $now && $pvTrusted
+                && ($pvRestHour['status'] ?? '') === 'estimated') {
+                $pvW = (float)$pvRestHour['remainingAverageW'];
+                $pvMethod = (string)$pvRestHour['method'];
+            }
             if ($pvW === null || in_array('pv_forecast_invalid', $issues, true) || in_array('pv_forecast_not_approved_for_automation', $issues, true) || in_array('pv_source_stale', $issues, true)) {
                 $intervalIssues[] = 'pv_interval_missing';
                 $pvW = null;
@@ -1372,7 +1433,7 @@ class EnergyManager extends IPSModuleStrict
             $isDegraded = $intervalIssues !== [] || $history === [] || $weatherSlots === [];
             $slots[] = [
                 'startTs' => $start, 'endTs' => $end,
-                'pvW' => $pvW, 'houseW' => $houseW,
+                'pvW' => $pvW, 'pvForecastMethod' => $pvMethod, 'houseW' => $houseW,
                 'houseForecastSource' => $house['source'],
                 'houseTrainingSamples' => $house['trainingSamples'] ?? null,
                 'houseTrainingMethod' => $house['trainingMethod'] ?? null,
@@ -1413,9 +1474,8 @@ class EnergyManager extends IPSModuleStrict
         }
         $analyzerInfo['forecastSources'] = $sourceCounts;
         // Separately assess full clock-hours and the current/last fractional
-        // intervals. A missing first partial hour is not equivalent to a
-        // missing full future hour. Do NOT downgrade/upgrade the v1 public
-        // status or invent an available PV budget for an uncovered interval.
+        // intervals. A conservative, traceable nowcast can supply the initial
+        // current hour. Truly uncovered or degraded periods remain partial.
         $fullHours = ['total'=>0,'usable'=>0,'unavailable'=>0,'degraded'=>0];
         $fractional = [];
         foreach ($slots as $slot) {
@@ -1444,8 +1504,10 @@ class EnergyManager extends IPSModuleStrict
             'fullHours'=>$fullHours,
             'fractionalIntervals'=>$fractional,
             'initialPartialHourUncovered'=>$initialPvGap,
+            'currentHourPvMethod'=>$pvRestHour['method'],
+            'currentHourPvEstimated'=>$pvRestHour['status'] === 'estimated',
             'overallStatus'=>$snapshot['status'],
-            'note'=>'Der v1-Gesamtstatus bleibt aus Sicherheitsgruenden partial, falls ein Abschnitt nicht abgedeckt ist oder schaetzungsbasierte Daten vorliegen. Vollstaendige Stunden werden separat gezaehlt. Kein fehlender PV-Bereich wird als freier Ueberschuss freigegeben.'
+            'note'=>'Die laufende Stunde kann mit gespeicherter Prognose und konservativen Livewerten abgedeckt werden. Geschätzte Werte werden als solche gekennzeichnet. Bei fehlenden Pflichtdaten oder unbrauchbaren PV-Quellen bleibt die Prognose teilweise gültig.'
         ];
         $diag = [
             'analyzer' => $analyzerInfo,
@@ -1468,6 +1530,7 @@ class EnergyManager extends IPSModuleStrict
             'usableSlots' => $usable,
             'invalidSlots' => $invalid,
             'initialPvGap' => $initialPvGap,
+            'pvCurrentHour'=>$pvRestHour,
             'forecastCoverage' => $coverageDetail,
             'invalidSlotSamples' => array_slice(array_map(static fn(array $slot): array => [
                 'startTs' => $slot['startTs'], 'endTs' => $slot['endTs'],

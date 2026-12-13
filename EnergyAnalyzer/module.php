@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.3.19 – multi-source archive analysis with incremental continuous house learning.
+ * EnergyAnalyzer 0.3.20 – persistent rolling house learning and thermal hourly context.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
@@ -86,6 +86,12 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterPropertyBoolean('AutoContinueThermal', false);
         $this->RegisterPropertyInteger('ThermalChunkDays', 14);
         $this->RegisterPropertyInteger('ThermalUpdateMinutes', 30);
+        // Independent, low-cost refresh of the completed hourly heating context.
+        // Does not start the first multi-year scan and does not modify the house model.
+        $this->RegisterPropertyBoolean('ContinuousThermalLearning', true);
+        $this->RegisterPropertyInteger('ThermalRefreshMinutes', 120);
+        $this->RegisterPropertyInteger('ThermalArchiveDelayMinutes', 120);
+        $this->RegisterPropertyInteger('ThermalMaxHoursPerStep', 24);
         // Independent, raw-temperature five-minute cycle detector. This deliberately
         // does NOT extend ROLES or the main archive-model fingerprint.
         $this->RegisterPropertyInteger('HeatPumpHoursVariable', 0);
@@ -107,11 +113,14 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterTimer('ContinueApplianceAnalysis', 0, 'SEA_ProcessApplianceNext($_IPS["TARGET"]);');
         $this->RegisterTimer('ContinueAnalysis', 0, 'SEA_ProcessNext($_IPS["TARGET"]);');
         $this->RegisterTimer('ContinueLearning', 0, 'SEA_RefreshLearning($_IPS["TARGET"]);');
+        $this->RegisterTimer('ContinueThermalLearning', 0, 'SEA_RefreshThermalLearning($_IPS["TARGET"]);');
         $this->RegisterVariableString('AnalysisStatus', 'Archiv-Analyse Status', '', 10);
         $this->RegisterVariableString('AnalysisSummary', 'Archiv-Analyse Ergebnis (JSON)', '', 20);
         $this->RegisterVariableString('ApplianceStatus', 'Gerätezyklen – Status', '', 30);
         $this->RegisterVariableString('ApplianceSummary', 'Gerätezyklen – Übersicht (JSON)', '', 40);
         $this->RegisterVariableString('ThermalStatus', 'Wärmepumpen-Kontext – Status', '', 45);
+        $this->RegisterVariableInteger('ThermalLastCheckTs', 'Heizungs-Stundenkontext – letzte Nachlernprüfung (Unix)', [], 91);
+        $this->RegisterVariableString('ThermalLastResult', 'Heizungs-Stundenkontext – Ergebnis der Nachlernprüfung', '', 92);
         $this->RegisterVariableString('HeatCycleStatus', 'Wärmepumpen-Zyklen – Status', '', 46);
         // Unlike SetBuffer(), this is persisted by Symcon across service restarts.
         // Stores only a compressed statistical checkpoint, never raw archive rows.
@@ -174,6 +183,8 @@ class EnergyAnalyzer extends IPSModuleStrict
             max(30, min(1440, $this->ReadPropertyInteger('LearningRefreshMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueThermalAnalysis', $this->ReadPropertyBoolean('AutoContinueThermal') ?
             max(1, min(240, $this->ReadPropertyInteger('ThermalUpdateMinutes'))) * 60000 : 0);
+        $this->SetTimerInterval('ContinueThermalLearning', $this->ReadPropertyBoolean('ContinuousThermalLearning') ?
+            max(30, min(1440, $this->ReadPropertyInteger('ThermalRefreshMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueApplianceAnalysis', $this->ReadPropertyBoolean('AutoContinueAppliances') ?
             max(1, min(240, $this->ReadPropertyInteger('ApplianceUpdateMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueHeatCycles', $this->ReadPropertyBoolean('AutoContinueHeatCycles') ?
@@ -183,7 +194,7 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.19: Strom-, Wetter-, Heizungs- und Warmwasserdaten analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.20: Strom-, Wetter-, Heizungs- und Warmwasserdaten analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 15],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (1–90; ab 30 Tagen erhöhtes Speicher-Risiko)', 'minimum' => 1, 'maximum' => 90],
@@ -255,7 +266,12 @@ class EnergyAnalyzer extends IPSModuleStrict
             ]
         ];
         $elements[] = ['type' => 'Label', 'caption' => 'THERMISCHE KONTEXTANALYSE v0.3.9: Eigenstaendiger, wiederaufnehmbarer Statistiklauf aus historischen Haus-, Wetter-, Vorlauf-, Ruecklauf- und Warmwasser-Stunden. Nur wenn zeitgleich Wallbox und Geraete gemessen sind, entsteht eine bereinigte Leistungs-Gegenueberstellung. Ergebnis ist KEINE gemessene Verdichterleistung. Das aktive Verbrauchsmodell wird nicht veraendert.'];
-        $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueThermal', 'caption' => 'Wärmepumpen-Kontext automatisch archivieren / weiter analysieren (Standard AUS)'];
+        $elements[] = ['type' => 'Label', 'caption' => 'STUNDENKONTEXT NACHLERNEN: Nach der abgeschlossenen Erst-Analyse werden neue, vollstaendig archivierte Stunden (Hausleistung + Aussentemperatur) automatisch nachgetragen. Der vorhandene statistische Zustand wird erweitert; kein Zuruecksetzen der alten rund 17.000 Stunden und keine Veraenderung der 5-Minuten-Zyklen. Standard EIN, eigenstaendiger Timer.'];
+        $elements[] = ['type' => 'CheckBox', 'name' => 'ContinuousThermalLearning', 'caption' => 'Fertigen Heizungs-Stundenkontext dauerhaft automatisch nachlernen'];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalRefreshMinutes', 'caption' => 'Nach neuen Heizkontext-Stunden suchen (Minuten, 30–1440)', 'minimum' => 30, 'maximum' => 1440];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalArchiveDelayMinutes', 'caption' => 'Sicherheitsabstand zu aktuellen Heiz-/Wetterwerten (Minuten, 60–1440)', 'minimum' => 60, 'maximum' => 1440];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalMaxHoursPerStep', 'caption' => 'Maximale neue Stunden je automatischem Schritt (1–72)', 'minimum' => 1, 'maximum' => 72];
+        $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueThermal', 'caption' => 'Erste noch unvollständige Heizungs-Kontextanalyse automatisch fortsetzen (Standard AUS)'];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalChunkDays', 'caption' => 'Heizungs-/Wetter-Archiv je Schritt (Tage, maximal 90; Standard 14)', 'minimum' => 1, 'maximum' => 90];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'ThermalUpdateMinutes', 'caption' => 'Abstand zwischen zwei Heizungs-Analyseschritten (Minuten; ab 1)', 'minimum' => 1, 'maximum' => 240];
         $elements[] = ['type' => 'Label', 'caption' => 'V0.3.11 – HEIZ-/WW-ZYKLEN: Zusaetzlicher Zusammenhang von Hausleistungs-Puls und Vorlaufanstieg; der kurze Vorlaufanstieg (Schwellenwert erreicht) und die oft ueber 100 Minuten dauernde Temperaturspur bis zur Abkuehlung werden GETRENNT ausgewiesen. Beides sind keine gemessenen Verdichter-Ein/Aus-Zeiten. Das 5-Minuten-Raster ist aus Rohdaten interpoliert; bei grossen Messabstaenden ist die Erkennung unsicher. WW-Hysterese 4 K ist nur Zusatzsignal. Betriebsstunden sind kumulative Zaehlerstandsdifferenzen. Beim Upgrade nur die Zyklenanalyse zuruecksetzen, NICHT das Haus-Lernmodell oder den fertigen Heizungs-Stundenkontext.'];
@@ -304,6 +320,8 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Temperaturabhängige Analyse anzeigen', 'onClick' => 'echo SEA_GetLinkedProfile($id);'],
             ['type' => 'Button', 'caption' => 'Temperaturanalyse zurücksetzen', 'confirm' => 'Nur Wetter-Verknüpfungsdaten zurücksetzen?', 'onClick' => 'echo SEA_ResetLinkedAnalysis($id);'],
             ['type' => 'Button', 'caption' => 'Wärmepumpen-Kontext: nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessThermalNext($id);'],
+            ['type' => 'Button', 'caption' => 'Heizungs-Stundenkontext jetzt nachlernen', 'onClick' => 'echo SEA_RefreshThermalLearning($id); SEA_RefreshProgressBars($id);'],
+            ['type' => 'Button', 'caption' => 'Heizungs-Nachlernen: Status anzeigen', 'onClick' => 'echo SEA_GetThermalLearningRefreshStatus($id);'],
             ['type' => 'Button', 'caption' => 'Wärmepumpen-Kontext: Ergebnisse anzeigen', 'onClick' => 'echo SEA_GetThermalProfile($id);'],
             ['type' => 'Button', 'caption' => 'Wärmepumpen-Kontext zurücksetzen', 'confirm' => 'Nur thermische Kontextauswertung zurücksetzen?', 'onClick' => 'echo SEA_ResetThermalAnalysis($id);'],
             ['type' => 'Button', 'caption' => 'Neue Heiz- und Warmwasserzyklen (5 min) analysieren', 'onClick' => 'echo SEA_ProcessHeatCyclesNext($id);'],
@@ -445,6 +463,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $linked = is_array($linked) ? $linked : [];
         $thermal = json_decode($this->GetThermalProfile(), true);
         $thermal = is_array($thermal) ? $thermal : [];
+        $thermal['continuousLearning'] = json_decode($this->GetThermalLearningRefreshStatus(), true) ?: [];
         $heatCycles = json_decode($this->GetHeatCyclesProfile(), true);
         $heatCycles = is_array($heatCycles) ? $heatCycles : [];
         try {
@@ -525,6 +544,8 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'linked' => json_decode($this->ProcessLinkedNext(), true, 512, JSON_THROW_ON_ERROR),
                 'linkedProfile' => json_decode($this->GetLinkedProfile(), true, 512, JSON_THROW_ON_ERROR),
                 'thermalNext' => json_decode($this->ProcessThermalNext(), true, 512, JSON_THROW_ON_ERROR),
+                'refreshThermalLearning' => json_decode($this->RefreshThermalLearning(), true, 512, JSON_THROW_ON_ERROR),
+                'thermalLearningStatus' => json_decode($this->GetThermalLearningRefreshStatus(), true, 512, JSON_THROW_ON_ERROR),
                 'thermalProfile' => json_decode($this->GetThermalProfile(), true, 512, JSON_THROW_ON_ERROR),
                 'resetThermal' => json_decode($this->ResetThermalAnalysis(), true, 512, JSON_THROW_ON_ERROR),
                 'heatCyclesNext' => json_decode($this->ProcessHeatCyclesNext(), true, 512, JSON_THROW_ON_ERROR),
@@ -858,10 +879,50 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'note'=>'Nur Wärmepumpen-Kontext zurücksetzen; das aktive Verbrauchs-Lernmodell bleibt erhalten.']);
         }
         if ((int)$state['nextTs'] >= (int)$state['endTs']) {
-            return $this->GetThermalProfile();
+            // v0.3.20: a finished legacy checkpoint remains the starting point.
+            // Never reopen old hours, never advance past either source's latest
+            // fully archived UTC-hour boundary, and never query the current hour.
+            $latest = ['HousePower'=>0, 'OutsideC'=>0];
+            foreach (array_keys($latest) as $role) {
+                foreach (($checked['sources'][$role]['selectedVariables'] ?? []) as $src) {
+                    if (($src['usable'] ?? false) === true) {
+                        $latest[$role] = max($latest[$role], (int)($src['lastArchiveTs'] ?? 0));
+                    }
+                }
+            }
+            $latestHouse = $latest['HousePower'];
+            $latestOutside = $latest['OutsideC'];
+            $latestPaired = ($latestHouse > 0 && $latestOutside > 0) ? min($latestHouse, $latestOutside) : 0;
+            $newTarget = SEMRollingLearning::nextTarget(
+                (int)$state['nextTs'], time(),
+                $this->ReadPropertyInteger('ThermalArchiveDelayMinutes'),
+                $this->ReadPropertyInteger('ThermalMaxHoursPerStep'), $latestPaired
+            );
+            if ($newTarget === null) {
+                $safeHorizon = SEMRollingLearning::safeEnd(time(),
+                    $this->ReadPropertyInteger('ThermalArchiveDelayMinutes'));
+                $readyBoundary = intdiv($latestPaired, 3600) * 3600;
+                $waiting = (int)$state['nextTs'] < $safeHorizon
+                    && $readyBoundary <= (int)$state['nextTs'];
+                return $this->json([
+                    'status'=>$waiting ? 'waiting_for_thermal_archive' : 'up_to_date',
+                    'processedUntil'=>(int)$state['nextTs'],
+                    'targetEnd'=>(int)$state['endTs'],
+                    'safeHorizon'=>$safeHorizon,
+                    'latestHouseArchiveTs'=>$latestHouse ?: null,
+                    'latestOutsideArchiveTs'=>$latestOutside ?: null,
+                    'note'=>$waiting
+                        ? 'Warte auf neue vollstaendige Haus- UND Aussentemperatur-Archivstunden; bestehende Analyse unveraendert.'
+                        : 'Keine weiteren vollstaendigen Archivstunden; der bestehende Stundenkontext ist aktuell.'
+                ]);
+            }
+            // Change the target only in memory until every source is read and
+            // the complete increment is persisted as an A/B checkpoint.
+            $state['endTs'] = $newTarget;
         }
         $start = (int)$state['nextTs'];
         $end = min((int)$state['endTs'], $start + max(1,min(90,$this->ReadPropertyInteger('ThermalChunkDays'))) * 86400);
+        $pairedBefore = (int)($state['pairedHouseOutsideHours'] ?? 0);
         $hourly = [];
         foreach ($roles as $role) {
             $chosen = [];
@@ -920,12 +981,89 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->pushDashboardState();
         return $this->json(['status'=>$result['status'],'processedUntil'=>$end,
             'targetEnd'=>$state['endTs'],'chunks'=>$state['chunks'],
+            'scannedHours'=>intdiv($end-$start, 3600),
+            'newPairedHours'=>max(0,(int)$result['pairedHouseOutsideHours']-$pairedBefore),
             'pairedHouseOutsideHours'=>$result['pairedHouseOutsideHours'],
             'normalizedHouseHours'=>$result['normalizedHouseHours'],
             'heatingSignalHours'=>$result['heatingSignalHours'],
             'dhwRiseHours'=>$result['dhwRiseHours'],
             'estimatedHeatingContextDifferenceW'=>$result['estimatedHeatingContextDifferenceW'],
             'note'=>'Nur Diagnostik, kein automatisch hinzuaddierter Waermepumpenstrom.']);
+    }
+
+    /**
+     * Recurring refresh only for an already completed hourly heating context.
+     * Incomplete initial multi-year scans stay under explicit user control.
+     */
+    public function RefreshThermalLearning(): string
+    {
+        $checkedAt = time();
+        try {
+            $state = $this->readSmallCheckpoint('ThermalCheckpoint');
+            if ($state === null) {
+                $result = ['status'=>'not_started',
+                    'note'=>'Heizungs-Stundenkontext zuerst einmalig analysieren; danach automatische Nachanalyse.'];
+            } elseif ((int)($state['nextTs'] ?? 0) < (int)($state['endTs'] ?? 0)) {
+                $result = ['status'=>'initial_analysis_pending',
+                    'processedUntil'=>$state['nextTs'] ?? null,
+                    'targetEnd'=>$state['endTs'] ?? null,
+                    'note'=>'Erste historische Kontextanalyse noch nicht fertig. Manuell fortsetzen oder AutoContinueThermal verwenden.'];
+            } else {
+                // ProcessThermalNext serializes manual and timer calls with the
+                // existing Symcon semaphore and extends at most one small chunk.
+                $result = json_decode($this->ProcessThermalNext(), true, 512, JSON_THROW_ON_ERROR);
+            }
+        } catch (Throwable $e) {
+            $result = ['status'=>'error','reason'=>'thermal_learning_refresh_failed',
+                'message'=>$e->getMessage()];
+        }
+        if (!is_array($result)) { $result = ['status'=>'error','reason'=>'invalid_thermal_response']; }
+        $this->SetValue('ThermalLastCheckTs', $checkedAt);
+        $message = (string)($result['status'] ?? 'unknown') .
+            (isset($result['reason']) ? ': ' . (string)$result['reason'] : '');
+        if (isset($result['scannedHours'])) {
+            $message .= ' | +' . (int)($result['newPairedHours'] ?? 0)
+                . ' gemeinsame Stunden in ' . (int)$result['scannedHours'] . ' Stundenfenster';
+        }
+        if (isset($result['message'])) {
+            $message .= ' (' . substr((string)$result['message'], 0, 170) . ')';
+        }
+        $this->SetValue('ThermalLastResult', $message);
+        $this->pushDashboardState();
+        return $this->json($result);
+    }
+
+    /** Read-only progress/status; does not requery years of archive on tile refresh. */
+    public function GetThermalLearningRefreshStatus(): string
+    {
+        try { $state = $this->readSmallCheckpoint('ThermalCheckpoint'); }
+        catch (Throwable $e) {
+            return $this->json(['status'=>'error','message'=>$e->getMessage()]);
+        }
+        $last = is_array($state) ? (int)($state['nextTs'] ?? 0) : 0;
+        $target = SEMRollingLearning::safeEnd(time(),
+            $this->ReadPropertyInteger('ThermalArchiveDelayMinutes'));
+        $lastCheck = 0;
+        $lastResult = '';
+        try {
+            $lastCheck = (int)$this->GetValue('ThermalLastCheckTs');
+            $lastResult = (string)$this->GetValue('ThermalLastResult');
+        } catch (Throwable) { /* Fresh instance. */ }
+        return $this->json([
+            'status'=>$state === null ? 'not_started'
+                : ($last < (int)($state['endTs'] ?? 0) ? 'initial_analysis_pending'
+                    : ($last < $target ? 'catching_up_or_waiting_for_archive' : 'up_to_date')),
+            'enabled'=>$this->ReadPropertyBoolean('ContinuousThermalLearning'),
+            'intervalMinutes'=>max(30,min(1440,$this->ReadPropertyInteger('ThermalRefreshMinutes'))),
+            'archiveDelayMinutes'=>max(60,min(1440,$this->ReadPropertyInteger('ThermalArchiveDelayMinutes'))),
+            'maxHoursPerStep'=>max(1,min(72,$this->ReadPropertyInteger('ThermalMaxHoursPerStep'))),
+            'processedUntil'=>$last ?: null,
+            'safeHorizon'=>$target,
+            'lastCheckTs'=>$lastCheck ?: null,
+            'lastResult'=>$lastResult,
+            'pendingHours'=>$last > 0 ? max(0, intdiv($target - $last, 3600)) : null,
+            'note'=>'Der Stundenkontext wird nur bei neuen, archivierten Haus- und Aussentemperaturwerten ergaenzt. Bestehende Heiz-/Ruhe-Statistiken bleiben erhalten.'
+        ]);
     }
 
     /** Independent 5-minute detector; does not mutate the existing hourly thermal model. */
@@ -1393,6 +1531,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->WriteAttributeString('ThermalCheckpointCurrent', '');
         $this->WriteAttributeString('ThermalCheckpointBackup', '');
         $this->SetValue('ThermalStatus', 'zurückgesetzt');
+        $this->SetValue('ThermalLastCheckTs', 0);
+        $this->SetValue('ThermalLastResult', '');
         $this->SetValue('ThermalProgressTs', 0);
         $this->SetValue('ThermalProgressPercent', 0.0);
         $this->pushDashboardState();

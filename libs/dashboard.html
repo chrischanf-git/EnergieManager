@@ -72,6 +72,45 @@
     .sem-advanced summary{cursor:pointer;padding:7px;font-weight:650;color:var(--muted)}
     .sem-advanced .sem-grid{padding:9px 4px}
     .sem-summary-tip{color:var(--muted);font-size:12px;margin:7px 0 12px}
+    /* Version 0.3.21: analysis-first visual hierarchy, accessible contrast and concise results. */
+    .sem-body{padding:20px;}
+    .sem-page-hero{margin:2px 0 17px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+    .sem-page-eyebrow{font-size:11px;letter-spacing:1.2px;text-transform:uppercase;font-weight:760;color:var(--green)}
+    .sem-page-hero h2{font-size:clamp(18px,2.4vw,25px);letter-spacing:-.4px;margin:5px 0 7px;line-height:1.3}
+    .sem-page-hero p{margin:0;color:var(--muted);max-width:860px;font-size:13px;line-height:1.6}
+    .sem-page-tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
+    .sem-status-chip{border-radius:20px;background:#1a3328;border:1px solid #335c49;padding:4px 10px;font-size:11.5px;color:#bcead3;font-weight:650}
+    .sem-status-chip.warning{background:#332b1b;border-color:#675434;color:#ffdea0}
+    .sem-status-chip.neutral{background:#242d2a;border-color:#45534c;color:#d0dfd6}
+    .sem-page-hero + .sem-progress-inline{margin-top:5px;margin-bottom:20px}
+    .sem-section{font-size:15px;letter-spacing:-.12px;margin:22px 0 10px;padding-bottom:5px;border-bottom:1px solid rgba(169,188,178,.15)}
+    .sem-grid{grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:10px}
+    .sem-card{padding:14px;background:#18211e;border-color:#35453d;}
+    .sem-kpi-label{line-height:1.35;min-height:16px}
+    .sem-kpi-value{font-size:26px;white-space:normal;overflow-wrap:anywhere;letter-spacing:-.45px}
+    .sem-card .sem-small{font-size:11.6px;line-height:1.5}
+    .sem-insight{display:flex;gap:11px;align-items:flex-start;border:1px solid #3e584a;background:#172b22;border-radius:10px;padding:12px 14px;margin:10px 0 16px}
+    .sem-insight .sem-insight-icon{font-size:18px;line-height:1.3;color:#92e9bd}
+    .sem-insight b{display:block;font-size:13px;color:#e3f6eb}
+    .sem-insight p{font-size:12px;color:#afc8b9;margin:3px 0 0;line-height:1.6}
+    .sem-insight.warning{background:#302717;border-color:#665434}.sem-insight.warning .sem-insight-icon{color:#ffd190}
+    .sem-table{font-size:13px}.sem-table th,.sem-table td{padding:11px 12px;line-height:1.4}
+    .sem-table th{color:#d7e5dd;background:#24302a;font-size:12px}
+    .sem-table tbody tr:nth-child(2n){background:rgba(255,255,255,.018)}
+    .sem-table tbody tr:hover{background:#26382d}
+    .sem-table-wrap{margin:9px 0 14px}
+    .sem-table td:not(.number){white-space:normal;overflow-wrap:anywhere;min-width:100px}
+    .sem-progress-inline{background:#1b2922;border-color:#416950}
+    .sem-progress-inline button.primary{min-height:42px}
+    .sem-progress{height:10px;background:#34443a}
+    .sem-fold-group{margin:15px 0;border:1px solid var(--line);background:#17201d;border-radius:10px;overflow:hidden}
+    .sem-fold-group>summary{cursor:pointer;list-style-position:inside;padding:12px 14px;color:#d8e9de;font-size:13px;font-weight:750;background:#21302a}
+    .sem-fold-content{padding:12px 14px}
+    .sem-fold-group .sem-section{margin:6px 0 12px}
+    .sem-pv-detail{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:9px;margin:10px 0 15px}
+    .sem-pv-detail .sem-card{background:#192d23}
+    @media(max-width:520px){.sem-body{padding:12px}.sem-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sem-card{padding:12px}.sem-kpi-value{font-size:22px}.sem-page-hero h2{font-size:20px}.sem-page-hero p{font-size:12px}.sem-table th,.sem-table td{padding:9px}}
+    @media(max-width:360px){.sem-grid{grid-template-columns:1fr 1fr}.sem-kpi-value{font-size:20px}}
     .sem-actions details{grid-column:1/-1;border:1px solid var(--line);border-radius:10px;padding:8px;background:var(--surface)}
     .sem-actions details summary{cursor:pointer;font-weight:700;padding:10px;color:var(--text)}
     .sem-action-group{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:9px;padding:7px}
@@ -117,6 +156,7 @@
       const root=document.getElementById('sem-root');
       if(root.dataset.initialized==='yes')return;root.dataset.initialized='yes';
       let state=boot.state,dirty={},tab='overview',searchTarget=null,pending=null;
+      const expandedDetails=new Set();
       let requestSequence=0,lastUpdateMs=Date.now(),autoTimer=null;
       const clientId='sem'+Math.random().toString(36).slice(2,9);
       const autoSeconds=boot.kind==='manager'?15:60;
@@ -184,10 +224,30 @@
       node('sem-refresh').addEventListener('click',()=>{if(Object.keys(dirty).length && !confirm('Ungespeicherte Eingaben verwerfen und neu laden?'))return;send('refresh',{full:true});});
       node('sem-save').addEventListener('click',()=>{if(!Object.keys(dirty).length){notice('Keine Änderungen vorhanden.');return;}if(!confirm(Object.keys(dirty).length+' Konfigurationseinträge in Symcon speichern?'))return;send('save',{revision:state.revision,changes:dirty});});
       node('sem-discard').addEventListener('click',()=>{if(Object.keys(dirty).length&&!confirm('Alle ungespeicherten Eingaben verwerfen?'))return;dirty={};renderSettings();notice('Eingaben verworfen.');});
-      function badge(st){const b=node('sem-status');b.textContent='';const dot=elm('span','sem-dot'+(st==='ok'||st==='completed'?'':(st==='partial'?' partial':' error')));b.append(dot,document.createTextNode(st==='ok'?'Bereit':st==='completed'?'Fertig':st==='partial'?'Teilweise gültig':st==='not_started'?'Noch nicht gestartet':st==='unavailable'?'Nicht verfügbar':(st||'Keine Daten')));}
+      function badge(st){const b=node('sem-status');b.textContent='';const dot=elm('span','sem-dot'+(st==='ok'||st==='completed'?'':(st==='partial'?' partial':' error')));
+        const current=overview().diagnostic?.pvCurrentHour||{};
+        let title=st==='ok'?'Gültig':st==='completed'?'Fertig':st==='partial'?'Teilweise gültig':st==='not_started'?'Noch nicht gestartet':st==='unavailable'?'Nicht verfügbar':(st||'Keine Daten');
+        if(kind==='manager'&&st==='ok'&&current.status==='estimated')title='Gültig · PV geschätzt';
+        b.append(dot,document.createTextNode(title));}
       function card(label,value,unit,foot){const c=elm('div','sem-card');c.append(elm('div','sem-kpi-label',label));const v=elm('div','sem-kpi-value');v.append(document.createTextNode(value));if(unit)v.append(elm('em','', ' '+unit));c.append(v);if(foot)c.append(elm('div','sem-small',foot));return c;}
       function addSection(parent,title){const h=elm('h2','sem-section',title);parent.append(h);return h;}
       function showIssues(parent,issues){if(!Array.isArray(issues)||!issues.length)return;const d=elm('div','sem-alert',issues.join(' · '));parent.append(d);}
+      function insight(parent,title,body,warning=false){
+        const wrap=elm('div','sem-insight'+(warning?' warning':''));
+        wrap.append(elm('span','sem-insight-icon',warning?'!':'✓'));
+        const txt=elm('div');txt.append(elm('b','',title),elm('p','',body));wrap.append(txt);parent.append(wrap);
+      }
+      function statusChip(parent,label,type='neutral'){
+        parent.append(elm('span','sem-status-chip '+type,label));
+      }
+      function pvMethodText(method){
+        const names={cached_forecast_capped_by_live:'Gespeicherte Stunde + frischer PV-Istwert',
+          cached_prior_hour_forecast:'Früher gespeicherte Stundenprognose',
+          conservative_live_extrapolation:'Aktuelle PV-Leistung konservativ hochgerechnet',
+          hourly_weather_forecast:'Wettermodul-Stundenprognose',unavailable:'Keine zuverlässige PV-Schätzung'};
+        return names[method]||method||'Nicht verfügbar';
+      }
+
       function renderFlowSchematic(parent,live){
         addSection(parent,'Energiefluesse und Messpunkte');
         const box=elm('div','sem-flow');
@@ -207,7 +267,10 @@
           const diag=ov.diagnostic||{},snap=ov.snapshot||{},live=ov.current||{};
           addSection(box,'Aktuelle Energie & Speicher');
           const g=elm('div','sem-grid');
-          g.append(card('PV · aktuelle Erzeugung',fmt(live.pvPowerW??diag.pvCurrentW), 'W','gemessene PV-Istleistung'));
+          g.append(card('PV · aktuelle Erzeugung',fmt(live.pvPowerW??diag.pvCurrentW), 'W','Gemessener Momentanwert'));
+          const pvCurrent=diag.pvCurrentHour||{};
+          if(pvCurrent.status==='estimated')
+            g.append(card('PV · verbleibende Stunde',fmt(pvCurrent.remainingAverageW,0),'W Ø geschätzt',pvMethodText(pvCurrent.method)));
           g.append(card('Haus · Gesamtverbrauch',fmt(live.houseTotalW??diag.houseTotalCurrentW), 'W','inkl. Waschmaschine und Trockner'));
           g.append(card('Netzleistung',fmt(live.gridPowerW??diag.gridW),'W','Vorzeichen gemäß Variablendefinition'));
           g.append(card('Waschmaschine',fmt(live.washerW??diag.washerW),'W'));
@@ -233,7 +296,11 @@
             'Vor dem Einbau: '+fmt(learn.preWallboxHours)+' h ohne Wallbox. Nach dem Einbau: '+fmt(learn.pairedWallboxHours)+' h mit echter Wallbox-Messung. Fehlende neuere Werte gelten NICHT als 0 W.'));
           if(learn.enabled&&learn.status==='fallback')box.append(elm('div','sem-alert','Lernmodell nicht verwendet: '+(learn.rejectionReason||'Noch keine geeigneten Stunden')+'. Kurzzeitprognose weiterhin aktiv.'));
           const mainGrid=elm('div','sem-grid'),otherGrid=elm('div','sem-grid');
-          Array.from(g.children).forEach((item,index)=>([0,1,2,5,6,8,10].includes(index)?mainGrid:otherGrid).append(item));
+          Array.from(g.children).forEach((item,index)=>{
+            const label=item.querySelector('.sem-kpi-label')?.textContent||'';
+            const important=['PV · aktuelle','PV · verbleibende','Haus ·','Netzleistung','BYD Ladezustand','Lernmodell','Vollständige Stunden'];
+            (important.some(x=>label.startsWith(x))?mainGrid:otherGrid).append(item);
+          });
           box.append(mainGrid);
           const detail=elm('details','sem-advanced');
           detail.append(elm('summary','','Weitere Livewerte, Geräte und Prognosestatus'),otherGrid);
@@ -299,7 +366,22 @@
             const fullNote=Number(full.unavailable)>0?'Fehlende vollständige Stunden: '+fmt(full.unavailable)+'.':
               'Alle '+fmt(full.total)+' vollständigen Stunden nutzbar'+
                 (Number(full.degraded)>0?' (zum Teil mit Schätzwerten).':'.');
-            box.append(elm('div','sem-note',fullNote+' Der Gesamtstatus kann weiterhin „Teilweise gültig“ sein, wenn die angebrochene Stunde nicht von der PV-Stundenprognose erfasst wird. Für fehlende Zeitabschnitte gibt es kein freigegebenes PV-Budget.'));
+            box.append(elm('div','sem-note',fullNote+' Der Status bewertet weiterhin fehlende Pflichtdaten und unplausible Quellen getrennt.'));
+          }
+          const pvHour=diag.pvCurrentHour||{};
+          if(pvHour.status==='estimated' && snap.slots?.[0]?.pvForecastMethod && snap.slots?.[0]?.valid){
+            const method=pvMethodText(snap.slots[0].pvForecastMethod);
+            insight(box,'Aktuelle Reststunde durch PV-Schätzung abgedeckt',
+              method+' · konservativer Durchschnitt '+fmt(snap.slots[0].pvW)+' W für noch '+
+              fmt(pvHour.remainingMinutes,0)+' Minuten. Nur zukünftige Energie, bereits erzeugter Solarstrom wird nicht nochmals eingeplant.');
+            const pvMetrics=elm('div','sem-pv-detail');
+            pvMetrics.append(card('Reststunde · Ø PV',fmt(snap.slots[0].pvW),'W geschätzt'));
+            pvMetrics.append(card('Live-PV',fmt(pvHour.lastLivePowerW),'W','Messwert '+date(pvHour.lastLiveSampleAt)));
+            pvMetrics.append(card('Gespeicherte Prognose',fmt(pvHour.cachedHourlyForecastW),'W','Aus früherer Stundenprognose'));
+            box.append(pvMetrics);
+          }else if(diag.initialPvGap){
+            insight(box,'Aktuelle Stunde nicht ausreichend abgedeckt',
+              'Es fehlen sowohl frische PV-Istwerte als auch eine wiederverwendbare gespeicherte Stundenprognose. Für diese Zeit wird kein freies Ladebudget ausgegeben.',true);
           }
           if((cov.fractionalIntervals||[]).length){
             const fractional=elm('details','sem-advanced');fractional.append(elm('summary','','Angebrochene Stunden und Gründe'));
@@ -413,16 +495,22 @@
           const hist=ov.history||{},app=ov.appliances||{},thermal=ov.thermal||{},heatCycles=ov.heatCycles||{},qu=hist.quality||{},linked=ov.linked||{};
           const model=ov.forecastModel||{};
           addSection(box,'Lernmodell für die Hausverbrauchsprognose');
-          table(box,[['name','Kenngröße'],['value','Ergebnis']], [
-            {name:'Modellstatus',value:model.status||'not_started'},
-            {name:'Stunden Hausgesamtverbrauch',value:fmt(model.houseSamples)},
-            {name:'Stunden Haus ohne Wallbox',value:fmt(model.withoutWallboxSamples)},
-            {name:'Zuletzt analysiert',value:date(model.processedUntil)},
-            {name:'Kontinuierliches Nachlernen',value:hist.continuousLearning?.enabled?'Ein (alle '+fmt(hist.continuousLearning.intervalMinutes)+' Min.)':'Aus'},
+          const modelGrid=elm('div','sem-grid');
+          const modelReady=['ready','completed'].includes(model.status);
+          modelGrid.append(card('Lernmodell',modelReady?'Bereit':(model.status||'In Arbeit'),'','Status der historischen Verbrauchsprofile'));
+          modelGrid.append(card('Gelernt · Hausgesamt',fmt(model.houseSamples),'Stunden'));
+          modelGrid.append(card('Ohne Wallbox',fmt(model.withoutWallboxSamples),'Stunden','Bereinigtes Hausverbrauchsmodell'));
+          modelGrid.append(card('Datenstand',date(model.processedUntil),'','Zuletzt vollständig analysiert'));
+          box.append(modelGrid);
+          const modelExtra=elm('details','sem-advanced');
+          modelExtra.append(elm('summary','','Weitere Modelldaten und Lernstatus'));
+          table(modelExtra,[['name','Kenngröße'],['value','Ergebnis']], [
+            {name:'Kontinuierliches Nachlernen',value:hist.continuousLearning?.enabled?'Aktiv, alle '+fmt(hist.continuousLearning.intervalMinutes)+' Min.':'Deaktiviert'},
             {name:'Letzte Nachlernprüfung',value:date(hist.continuousLearning?.lastCheckTs)},
-            {name:'Letzter Prüfstatus',value:hist.continuousLearning?.lastResult||'Noch kein Prueflauf'},
+            {name:'Letzter Prüfstatus',value:hist.continuousLearning?.lastResult||'Noch kein Prüflauf'},
             {name:'Analyse komplett',value:model.analysisCompleted?'Ja':'Nein'},
             {name:'WW-Temperaturanstiegsstunden',value:fmt(model.thermalIndicators?.warmWaterRisingHours)}]);
+          box.append(modelExtra);
           box.append(elm('div','sem-small','Lernmodelle sind statistische Profile, keine gemessenen Verdichterlaufzeiten. Nur bei genuegend historischen Stunden und passenden Messpunkten in die SmartCharge-Prognose eingebunden.'));
           const learn=hist.continuousLearning||{};
           if(learn.enabled){
@@ -461,6 +549,16 @@
           advanced.append(extra);box.append(advanced);
           if(thermal.status==='not_started')box.append(elm('div','sem-note','Unter Werkzeuge → „Wärmepumpen-Kontext analysieren“ starten. Dieser Analyseweg ist unabhängig vom bereits fertigen Verbrauchsmodell.'));
           else if(thermal.status==='error')box.append(elm('div','sem-alert sem-error',thermal.message||'Thermischen Zwischenstand prüfen.'));
+          const thermalRefresh=thermal.continuousLearning||{};
+          box.append(elm('div','sem-note',thermalRefresh.enabled
+            ? 'Automatisches Nachlernen des Stundenkontexts: alle '+fmt(thermalRefresh.intervalMinutes)+' Minuten, nur abgeschlossene Archivstunden mit '+fmt(thermalRefresh.archiveDelayMinutes)+' Minuten Sicherheitsabstand.'
+            : 'Automatisches Nachlernen des Heizungs-Stundenkontexts ist ausgeschaltet. Einstellungen → Heizungs- und Warmwasserkontext.'));
+          const thermalStatus=elm('div','sem-small','Letzter Archivstand: '+date(thermalRefresh.processedUntil)+
+            ' · Letzte Nachlernprüfung: '+date(thermalRefresh.lastCheckTs)+
+            ' · Prüfstatus: '+(thermalRefresh.lastResult||'Noch keine Nachlernprüfung'));
+          box.append(thermalStatus);
+          if(thermalRefresh.pendingHours>24)box.append(elm('div','sem-alert',
+            'Heizkontext liegt '+fmt(thermalRefresh.pendingHours)+' Stunden hinter dem sicheren Archivhorizont. Neue vollständige Stunden werden schrittweise übernommen.'));
           showProgress(box,thermal,'Heizungs-Stundenkontext','thermalNext');
           if((thermal.outsideBands||[]).length){
             addSection(box,'Hausverbrauch ohne Wallbox nach Außentemperatur');
@@ -496,7 +594,7 @@
             hc.append(card('Warmwasser: Strom-Zusammenhang',fmt(heatCycles.dhw?.electricallyCorroboratedCycles),'Zyklen'));
             hc.append(card('Warmwasser: Ø Energie pro bestätigtem Zyklus',fmt(heatCycles.dhw?.meanEstimatedElectricalEnergyKWh,2),'kWh geschätzt'));
             const cycleMain=elm('div','sem-grid'),cycleMore=elm('div','sem-grid');
-            Array.from(hc.children).forEach((item,index)=>([0,1,3,8,9,10,11,13].includes(index)?cycleMain:cycleMore).append(item));
+            Array.from(hc.children).forEach((item,index)=>([0,3,10,14,11,13].includes(index)?cycleMain:cycleMore).append(item));
             box.append(cycleMain);
             if(heatCycles.status==='not_started')
               box.append(elm('div','sem-note','Unter Werkzeuge → „Heiz-/WW-Zyklen (5 min) analysieren“ starten. Hauptanalyse bleibt unverändert.'));
@@ -757,6 +855,8 @@
         ['refreshLearning','Hausmodell jetzt nachlernen','Nur neue vollstaendig archivierte Stunden an das bestehende Lernmodell anhaengen.'],
         ['learningStatus','Automatisches Nachlernen: Status','Pruefen ob der Timer aktiv ist und wann neue Daten zuletzt gelesen wurden.'],['profile','Historische Profile anzeigen','Verbrauchsmuster und Saisonstatistik.'],['forecastModel','Gelerntes Modell anzeigen','Nur statistischen Cache anzeigen, keine Archivabfrage.'],['quality','Plausibilitätsbericht','Verworfene Ausreißer und korrigierte Stunden.'],['linked','Wetter-Zusammenhänge analysieren','Hausverbrauch und Temperatur stundenweise verknüpfen.'],['linkedProfile','Wetteranalyse anzeigen','Stromverbrauch nach Temperaturstufen.'],
         ['thermalNext','Wärmepumpen-Kontext analysieren','Einen begrenzten Archivabschnitt für Heizindikatoren, Warmwasseranstiege und zeitgleiche Hausleistung auswerten.'],
+        ['refreshThermalLearning','Heizkontext jetzt nachlernen','Nur neue, vollständig archivierte Haus- und Wetterstunden ergänzen; bestehende Heizstatistik erhalten.'],
+        ['thermalLearningStatus','Automatisches Heizkontext-Nachlernen: Status','Prüfen, wann die stündliche Heizkontext-Analyse zuletzt aktualisiert wurde.'],
         ['thermalProfile','Heizungs-/WW-Ergebnisse anzeigen','Zeitgleiche Vorlauf-/Rücklauf-Differenzen und bereinigte Hausleistung, keine echte Verdichterleistungsmessung.'],
         ['resetThermal','Nur Wärmepumpen-Kontext zurücksetzen','Löscht ausschließlich die eigenständige Wärmekontext-Auswertung; Verbrauchslernmodell bleibt.'],
         ['heatCyclesNext','Heiz-/WW-Zyklen (5 min) analysieren','Vergleicht Vorlaufanstiege mit bereinigtem Hausverbrauch, Jahres-/Tageszeit, Außentemperatur und optionalem Laufzeitzähler. Keine Gerätesteuerung.'],
@@ -772,8 +872,8 @@
           ['Quellen und Einstellungen',['discover','adopt']],
           ['Zurücksetzen',['resetQuality']]]:[
           ['Verbindung und Quellendiagnose',['ping','storageDiagnostics','checkSources','wallboxBoundary','findCandidates','findAlternatives']],
-          ['Analyseergebnisse',['learningStatus','profile','forecastModel','quality','linkedProfile','thermalProfile','heatCyclesProfile','heatCycleStorage','applianceProfile']],
-          ['Analyse manuell starten',['refreshLearning','process','linked','thermalNext','heatCyclesNext','processAppliances']],
+          ['Analyseergebnisse',['learningStatus','profile','forecastModel','quality','linkedProfile','thermalProfile','thermalLearningStatus','heatCyclesProfile','heatCycleStorage','applianceProfile']],
+          ['Analyse manuell starten',['refreshLearning','refreshThermalLearning','process','linked','thermalNext','heatCyclesNext','processAppliances']],
           ['Gezielt zurücksetzen',['resetLinked','resetThermal','resetHeatCycles','resetAppliances','reset']]];
         const all=new Map(commands.map(c=>[c[0],c]));
         const renderOne=(list)=>{const group=elm('div','sem-action-group');list.forEach(id=>{
@@ -808,6 +908,9 @@
           'Heizungs-Stundenkontext':'thermal',
           'Hausverbrauch ohne Wallbox nach Außentemperatur':'thermal',
           'Neue Wärmepumpen-Zyklenerkennung':'cycles',
+          'WW-Sollwert · normale Aufheizung':'cycles',
+          'Warmwasser-Ist · unabhängige Gegenprobe':'cycles',
+          'Strombasierte Erkennung · unabhängig vom Vorlauf':'cycles',
           'Gegenprobe · Betriebsstundenzähler und elektrische Heizphasen':'cycles',
           'Erkannte Heiz-/WW-Phasen nach Jahres- und Tageszeit':'cycles',
           'Elektrisch bestätigte Phasen nach Außentemperatur':'cycles',
@@ -832,11 +935,86 @@
           if(!target.children.length)target.append(elm('p','sem-note','Für diesen Bereich liegen noch keine Ergebnisse vor.'));
         }
       }
+      function enhanceResultPages(){
+        const ov=overview();
+        const specifications=kind==='manager'?{
+          overview:['Live-Energie','Aktuelle Leistung von PV, Haus, Netz und Speichern.','Messwerte ändern sich automatisch.'],
+          forecast:['Stundenprognose','PV, Hausbedarf und nutzbare Leistung über den Planungszeitraum.','Schätzwerte werden getrennt von Messungen gekennzeichnet.'],
+          outlook:['Wärmepumpen-Ausblick','Historische Heizindikatoren für die kommenden Stunden.','Keine zusätzliche Wärmepumpenlast in SmartCharge.'],
+          recommendations:['PV-Startfenster','Unverbindliche Hinweise für Waschmaschine und Trockner.','Keine Geräte werden geschaltet.'],
+          quality:['Prognosequalität','Wie gut stimmen vorhergesagte und gemessene Werte überein?','Fehlerwerte basieren auf abgeschlossenen Stunden.'],
+          diagnostics:['Diagnose','Technische Daten und Fehlermeldungen im Detail.','Keine automatische Analyse beim Öffnen.']
+        }:{
+          overview:['Analyseübersicht','Fortschritt und wichtigste Ergebnisse aller Lernbereiche.','Einzelanalysen liegen auf separaten Seiten.'],
+          archive:['Hausverbrauch & Lernmodell','Langfristige Verbrauchsmuster und fortlaufendes Nachlernen.','Bereinigte Daten bilden die Grundlage für die Stundenprognose.'],
+          weather:['Wetter & Verbrauch','Verbrauch im Verhältnis zu Außentemperatur und Tageszeit.','Statistische Zusammenhänge sind keine direkte Wärmepumpenleistung.'],
+          thermal:['Heizungs-Stundenkontext','Stundenbasierte Referenzwerte für den Wärmepumpen-Ausblick.','Langfristiges Modell – keine 5-Minuten-Laufzeiterkennung.'],
+          cycles:['Heiz- & Warmwasserzyklen','5-Minuten-Zyklen mit elektrischer und thermischer Gegenprobe.','Ein Zyklus ist ein Verdachtsfall, kein gemessener Verdichterstart.'],
+          appliances:['Waschen & Trocknen','Erkannte Programme, Energiebedarf und zeitlicher Verlauf.','Grundlage für die unverbindlichen PV-Startempfehlungen.'],
+          diagnostics:['Datenqualität','Plausibilität, Lücken und verworfene Archivwerte.','Hier stehen die ausführlichen technischen Prüfberichte.']
+        };
+        const firstHeading=page=>page.querySelector('h2.sem-section');
+        for(const [id,title] of pageDefs){
+          const spec=specifications[id];
+          if(!spec)continue;
+          const page=node('sem-view-'+id);if(!page)return;
+          const top=firstHeading(page);
+          if(top)top.remove();
+          const hero=elm('header','sem-page-hero');
+          hero.append(elm('div','sem-page-eyebrow',kind==='analyzer'?'ANALYSE / '+title:'ENERGIEMANAGER / '+title));
+          hero.append(elm('h2','',spec[0]));hero.append(elm('p','',spec[1]));
+          const tags=elm('div','sem-page-tags');statusChip(tags,spec[2]);
+          if(kind==='analyzer'){
+            if(id==='archive')statusChip(tags,'Letzte Archivstunde: '+date(ov.forecastModel?.processedUntil), 'neutral');
+            if(id==='thermal')statusChip(tags,'Heizindikator: '+fmt(ov.thermal?.heatingSignalHours)+' h','neutral');
+            if(id==='cycles'){
+              statusChip(tags,'Heizung: '+fmt(ov.heatCycles?.heating?.cycles)+' Verdachtszyklen','neutral');
+              const matched=Number(ov.heatCycles?.dhw?.electricallyCorroboratedCycles||0),total=Number(ov.heatCycles?.dhw?.cycles||0);
+              if(total>=10)statusChip(tags,'WW elektrisch belegt: '+fmt(total>0?100*matched/total:0,0)+' %',matched/total<.4?'warning':'neutral');
+            }
+          }else if(id==='forecast'){
+            const h=ov.diagnostic?.pvCurrentHour||{};
+            statusChip(tags,h.status==='estimated'?'PV-Reststunde geschätzt':(ov.snapshot?.slots?.[0]?.pvForecastMethod==='hourly_weather_forecast'?'PV: Wetterprognose':'PV-Reststunde: Quelle prüfen'),h.status==='estimated'||ov.snapshot?.slots?.[0]?.pvForecastMethod==='hourly_weather_forecast'?'neutral':'warning');
+          }
+          hero.append(tags);page.prepend(hero);
+          // Put the associated action button and its progress where users can see it first.
+          if(['archive','weather','thermal','cycles','appliances'].includes(id)){
+            const prog=page.querySelector('.sem-progress-inline');
+            if(prog)hero.after(prog);
+          }
+        }
+        // Large analysis details should be discoverable but not dominate the main result.
+        const cycles=node('sem-view-cycles');
+        const headings=['WW-Sollwert · normale','Warmwasser-Ist · unabhängige','Strombasierte Erkennung',
+          'Erkannte Heiz-/WW-Phasen nach Jahres- und Tageszeit',
+          'Elektrisch bestätigte Phasen nach Außentemperatur'];
+        for(const prefix of headings){
+          const children=Array.from(cycles.children);
+          const first=children.findIndex(ch=>ch.matches?.('h2.sem-section')&&ch.textContent?.startsWith(prefix));
+          if(first<0)continue;
+          const end=children.findIndex((ch,i)=>i>first&&ch.matches?.('h2.sem-section'));
+          const limit=end<0?children.length:end;
+          const section=children.slice(first,limit);
+          const fold=elm('details','sem-fold-group');
+          const title=section[0].textContent||'Weitere Auswertung';
+          fold.append(elm('summary','',title));
+          const body=elm('div','sem-fold-content');section.forEach(ch=>body.append(ch));fold.append(body);
+          if(end<0)cycles.append(fold);else cycles.insertBefore(fold,children[limit]);
+        }
+        // Preserve intentionally opened detail panels across automatic 60s refreshes.
+        root.querySelectorAll('details').forEach(d=>{
+          const label=d.querySelector(':scope > summary')?.textContent?.trim()||'';
+          if(!label)return;
+          const key=(d.closest('.sem-panel')?.id||'')+':'+label;
+          if(expandedDetails.has(key))d.open=true;
+          d.addEventListener('toggle',()=>{if(d.open)expandedDetails.add(key);else expandedDetails.delete(key);});
+        });
+      }
       function render(rebuildSettings=false){
         node('sem-title').textContent=kind==='manager'?'EnergyManager':'EnergyAnalyzer';
         node('sem-subtitle').textContent=(kind==='manager'?'Prognose & Energieflüsse':'Archiv, Wärmepumpe und Geräteprofile')+' · keine Gerätesteuerung';
         badge(kind==='manager'?overview().snapshot?.status:overview().history?.status);
-        renderOverview();renderAnalysis();distributePages();renderActions();
+        renderOverview();renderAnalysis();distributePages();enhanceResultPages();renderActions();
         // Do not destroy an actively edited form on every automatic snapshot update.
         if(tab==='settings' && rebuildSettings)renderSettings();
       }
