@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * EnergyAnalyzer 0.3.11 – plausible and robust multi-source archive analysis.
+ * EnergyAnalyzer 0.3.19 – multi-source archive analysis with incremental continuous house learning.
  * Processes small archive chunks, checks suspicious aggregates with bounded raw queries.
  * Does not control devices and does not change EnergyManager's established forecast contract.
  */
@@ -18,6 +18,7 @@ require_once __DIR__ . '/libs/HeatCycleShardState.php';
 require_once __DIR__ . '/../libs/VisualDashboard.php';
 require_once __DIR__ . '/../libs/FormLayout.php';
 require_once __DIR__ . '/../libs/ConsumptionModel.php';
+require_once __DIR__ . '/../libs/RollingLearning.php';
 
 class EnergyAnalyzer extends IPSModuleStrict
 {
@@ -52,6 +53,12 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterPropertyString('WallboxInstalledAt', '');
         $this->RegisterPropertyInteger('ChunkDays', 14);
         $this->RegisterPropertyBoolean('AutoContinue', false);
+        // Unlike the finite initial scan, this timer keeps an already trained
+        // model up to date. Enabled by default for existing completed instances.
+        $this->RegisterPropertyBoolean('ContinuousLearning', true);
+        $this->RegisterPropertyInteger('LearningRefreshMinutes', 120);
+        $this->RegisterPropertyInteger('LearningArchiveDelayMinutes', 120);
+        $this->RegisterPropertyInteger('LearningMaxHoursPerStep', 24);
         $this->RegisterPropertyBoolean('ArchiveProgressLogging', true);
         $this->RegisterPropertyInteger('UpdateMinutes', 15);
         foreach (self::ROLES as $role => $_) {
@@ -99,6 +106,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterTimer('ContinueHeatCycles', 0, 'SEA_ProcessHeatCyclesNext($_IPS["TARGET"]);');
         $this->RegisterTimer('ContinueApplianceAnalysis', 0, 'SEA_ProcessApplianceNext($_IPS["TARGET"]);');
         $this->RegisterTimer('ContinueAnalysis', 0, 'SEA_ProcessNext($_IPS["TARGET"]);');
+        $this->RegisterTimer('ContinueLearning', 0, 'SEA_RefreshLearning($_IPS["TARGET"]);');
         $this->RegisterVariableString('AnalysisStatus', 'Archiv-Analyse Status', '', 10);
         $this->RegisterVariableString('AnalysisSummary', 'Archiv-Analyse Ergebnis (JSON)', '', 20);
         $this->RegisterVariableString('ApplianceStatus', 'Gerätezyklen – Status', '', 30);
@@ -113,6 +121,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->RegisterVariableInteger('ArchiveProgressTs', 'Archiv – letzter abgeschlossener Zeitpunkt (Unix)', [], 81);
         $this->RegisterVariableFloat('ArchiveProgressPercent', 'Archiv – Fortschritt in Prozent', [], 82);
         $this->RegisterVariableInteger('ArchiveProgressChunks', 'Archiv – verarbeitete Abschnitte', [], 83);
+        $this->RegisterVariableInteger('LearningLastCheckTs', 'Lernmodell – letzte automatische Pruefung (Unix)', [], 89);
+        $this->RegisterVariableString('LearningLastResult', 'Lernmodell – Ergebnis der letzten Pruefung', '', 90);
         $this->RegisterVariableInteger('ThermalProgressTs', 'Heizungsanalyse – letzter abgeschlossener Zeitpunkt', [], 85);
         $this->RegisterVariableFloat('ThermalProgressPercent', 'Heizungsanalyse – Fortschritt in Prozent', [], 86);
         $this->RegisterVariableInteger('HeatCycleProgressTs', 'Heizzyklen – zuletzt analysierter Zeitpunkt', [], 87);
@@ -160,6 +170,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         }
         $this->SetTimerInterval('ContinueAnalysis', $this->ReadPropertyBoolean('AutoContinue') ?
             max(1, min(120, $this->ReadPropertyInteger('UpdateMinutes'))) * 60000 : 0);
+        $this->SetTimerInterval('ContinueLearning', $this->ReadPropertyBoolean('ContinuousLearning') ?
+            max(30, min(1440, $this->ReadPropertyInteger('LearningRefreshMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueThermalAnalysis', $this->ReadPropertyBoolean('AutoContinueThermal') ?
             max(1, min(240, $this->ReadPropertyInteger('ThermalUpdateMinutes'))) * 60000 : 0);
         $this->SetTimerInterval('ContinueApplianceAnalysis', $this->ReadPropertyBoolean('AutoContinueAppliances') ?
@@ -171,13 +183,18 @@ class EnergyAnalyzer extends IPSModuleStrict
     public function GetConfigurationForm(): string
     {
         $elements = [
-            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.11: Gesamt-Hausverbrauch, Netzbezug sowie Waschmaschine und Trockner analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
+            ['type' => 'Label', 'caption' => 'EnergyAnalyzer 0.3.19: Strom-, Wetter-, Heizungs- und Warmwasserdaten analysieren. Nur lesend: Archiv und Geraete werden NICHT veraendert.'],
             ['type' => 'SelectInstance', 'name' => 'ArchiveInstance', 'caption' => 'Symcon Archiv Control (leer = erste Archivinstanz automatisch)'],
             ['type' => 'NumberSpinner', 'name' => 'HistoryYears', 'caption' => 'Historischer Analysezeitraum (Jahre)', 'minimum' => 1, 'maximum' => 15],
             ['type' => 'NumberSpinner', 'name' => 'ChunkDays', 'caption' => 'Archivtage je Analyseschritt (1–90; ab 30 Tagen erhöhtes Speicher-Risiko)', 'minimum' => 1, 'maximum' => 90],
             ['type' => 'CheckBox', 'name' => 'AutoContinue', 'caption' => 'Archivabschnitte regelmäßig weiterverarbeiten (Standard AUS)'],
             ['type' => 'CheckBox', 'name' => 'ArchiveProgressLogging', 'caption' => 'Fortschrittsvariablen im Symcon-Archiv aufzeichnen (kleine Zahlenwerte)'],
-            ['type' => 'Label', 'caption' => 'FORTSCHRITT: Die letzte bearbeitete Zeit, Prozent und Abschnittszahl werden als sichtbare Variablen geschrieben und bei Aktivierung archiviert. Die großen statistischen Lernmodelle liegen dagegen in kleinen, dauerhaft gespeicherten Modul-Attributen. Ein Prozentwert alleine kann die Statistik NICHT wiederherstellen. Alt-Zwischenstände werden beim nächsten Analyseschritt automatisch umgestellt – bitte NICHT zurücksetzen.'],
+            ['type' => 'Label', 'caption' => 'FORTSCHRITT: Die letzte bearbeitete Zeit, Prozent und Abschnittszahl werden als sichtbare Variablen geschrieben und bei Aktivierung archiviert. Die grossen statistischen Lernmodelle liegen dagegen in kleinen, dauerhaft gespeicherten Modul-Attributen. Ein Prozentwert alleine kann die Statistik NICHT wiederherstellen. Alt-Zwischenstaende werden beim naechsten Analyseschritt automatisch umgestellt – bitte NICHT zuruecksetzen.'],
+            ['type' => 'Label', 'caption' => 'KONTINUIERLICH LERNEN: Nach der ersten abgeschlossenen Hauptanalyse wird automatisch nur die noch fehlende, vollstaendig archivierte Hausverbrauchshistorie in kleinen Portionen ergaenzt. Automatische Nachanalyse ist standardmaessig EIN, auch wenn "Archivabschnitte regelmaessig weiterverarbeiten" ausgeschaltet ist. Kein Neustart der Hauptanalyse, kein Verlust bestehender Lernwerte.'],
+            ['type' => 'CheckBox', 'name' => 'ContinuousLearning', 'caption' => 'Fertiges Hausverbrauchsmodell dauerhaft automatisch nachlernen'],
+            ['type' => 'NumberSpinner', 'name' => 'LearningRefreshMinutes', 'caption' => 'Automatisch nach neuen Stunden suchen (Minuten, 30–1440)', 'minimum' => 30, 'maximum' => 1440],
+            ['type' => 'NumberSpinner', 'name' => 'LearningArchiveDelayMinutes', 'caption' => 'Nur Stunden vor dieser Sicherheitsverzoegerung auswerten (Minuten, 60–1440)', 'minimum' => 60, 'maximum' => 1440],
+            ['type' => 'NumberSpinner', 'name' => 'LearningMaxHoursPerStep', 'caption' => 'Hoechstens neue Archivstunden je Nachlernschritt (1–72)', 'minimum' => 1, 'maximum' => 72],
             ['type' => 'NumberSpinner', 'name' => 'UpdateMinutes', 'caption' => 'Abstand zwischen zwei Analyseschritten (Minuten; ab 1 möglich)', 'minimum' => 1, 'maximum' => 120],
             ['type' => 'Label', 'caption' => 'AKTUELLE / BEVORZUGTE VARIABLE: Die bisherigen Felder bleiben bestehen, sind aber NICHT die einzige Datenquelle. Für frühere IDs im Bereich Zusatzquellen unten weitere Archivvariablen zuordnen. Gleiche Messgröße wird niemals addiert.'],
         ];
@@ -250,8 +267,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleElectricRiseW', 'caption' => 'Heizungs-Zyklen: elektrischer Anstieg über Grundlast (W, Standard 900; nur Diagnose)', 'minimum' => 400, 'maximum' => 3000];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleMaxCycleMinutes', 'caption' => 'Maximale Heiz-/WW-Zyklusdauer (Minuten; auch laengere Heizphasen)', 'minimum' => 60, 'maximum' => 480];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleSampleMaxAgeMinutes', 'caption' => 'Vorlauf-Rohwert fortschreiben (Minuten; 75 min kann 20-min-Zyklen verfälschen; Rohdatenabdeckung prüfen)', 'minimum' => 10, 'maximum' => 180];
-        $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleChunkHours', 'caption' => 'Rohdaten-Archiv je Heizzyklus-Schritt (Stunden; max. 168)', 'minimum' => 1, 'maximum' => 168];
-        $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleRawCapPerStep', 'caption' => 'Maximale Rohwerte je Heizzyklus-Schritt (Archivschutz)', 'minimum' => 100, 'maximum' => 9000];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleChunkHours', 'caption' => 'Maximales Rohdaten-Zeitfenster je Schritt (h; automatische Verkleinerung bei vielen Messwerten)', 'minimum' => 1, 'maximum' => 168];
+        $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleRawCapPerStep', 'caption' => 'Gesamtes Rohwertbudget je Heizzyklus-Schritt (Fenster wird bei Bedarf automatisch verkleinert)', 'minimum' => 100, 'maximum' => 9000];
         $elements[] = ['type' => 'CheckBox', 'name' => 'AutoContinueHeatCycles', 'caption' => 'Heizungs-Zyklenanalyse automatisch fortsetzen (Standard AUS)'];
         $elements[] = ['type' => 'NumberSpinner', 'name' => 'HeatCycleUpdateMinutes', 'caption' => 'Abstand der Heizzyklus-Durchläufe (Minuten; ab 1)', 'minimum' => 1, 'maximum' => 240];
         $elements[] = ['type' => 'Label', 'caption' => 'BETRIEBSSTUNDEN-GEGENPROBE: Seit 0.3.14 werden elektrisch bestätigte Heiz-/Warmwasserzyklen und plausible Zählerzuwächse je Kalendertag in Europa/Berlin verglichen. Dazu die optionale archivierte HeatPumpHoursVariable zuordnen. Verglichen werden nur Tage mit ausreichend Zählerabdeckung; der Zähler kann andere Betriebsstunden als die Verdichterlaufzeit erfassen. Bereits verarbeitete Analyseabschnitte werden nicht rückwirkend aufgefüllt. Fortschritt und vorhandene Heizzyklen bleiben beim Update erhalten. Keine Steuerung und kein Zuschlag zur Hausprognose.'];
@@ -278,6 +295,8 @@ class EnergyAnalyzer extends IPSModuleStrict
             ['type' => 'Button', 'caption' => 'Archiv-Kandidaten für fehlende Quellen suchen', 'onClick' => 'echo SEA_FindArchiveCandidates($id);'],
             ['type' => 'Button', 'caption' => 'Alternative Archiv-IDs für ALLE Messgrößen finden', 'onClick' => 'echo SEA_FindArchiveAlternatives($id);'],
             ['type' => 'Button', 'caption' => 'Nächsten Archivabschnitt analysieren', 'onClick' => 'echo SEA_ProcessNext($id);'],
+            ['type' => 'Button', 'caption' => 'Hausmodell jetzt nachlernen (nur neue Stunden)', 'onClick' => 'echo SEA_RefreshLearning($id); SEA_RefreshProgressBars($id);'],
+            ['type' => 'Button', 'caption' => 'Automatisches Nachlernen: Status anzeigen', 'onClick' => 'echo SEA_GetLearningRefreshStatus($id);'],
             ['type' => 'Button', 'caption' => 'Ergebnis anzeigen', 'onClick' => 'echo SEA_GetProfile($id);'],
             ['type' => 'Button', 'caption' => 'Verbrauchsprognose-Lernmodell anzeigen (nur Cache)', 'onClick' => 'echo SEA_GetForecastModel($id);'],
             ['type' => 'Button', 'caption' => 'Plausibilitaetsbericht anzeigen', 'onClick' => 'echo SEA_GetQualityReport($id);'],
@@ -417,7 +436,8 @@ class EnergyAnalyzer extends IPSModuleStrict
             'samples'=>$profile['samples'] ?? $state['samples'] ?? [],
             'quality'=>$profile['quality'] ?? $state['quality'] ?? [],
             'storageError'=>$storageError,
-            'hourly'=>$hourly
+            'hourly'=>$hourly,
+            'continuousLearning'=>json_decode($this->GetLearningRefreshStatus(), true) ?: []
         ];
         $ap = json_decode($this->GetApplianceProfile(), true);
         $ap = is_array($ap) ? $ap : [];
@@ -497,6 +517,8 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'findCandidates' => json_decode($this->FindArchiveCandidates(), true, 512, JSON_THROW_ON_ERROR),
                 'findAlternatives' => json_decode($this->FindArchiveAlternatives(), true, 512, JSON_THROW_ON_ERROR),
                 'process' => json_decode($this->ProcessNext(), true, 512, JSON_THROW_ON_ERROR),
+                'refreshLearning' => json_decode($this->RefreshLearning(), true, 512, JSON_THROW_ON_ERROR),
+                'learningStatus' => json_decode($this->GetLearningRefreshStatus(), true, 512, JSON_THROW_ON_ERROR),
                 'profile' => ['status'=>'ok','note'=>'Diagramme im Tab Diagramme & Ergebnisse aktualisiert'],
                 'quality' => json_decode($this->GetQualityReport(), true, 512, JSON_THROW_ON_ERROR),
                 'forecastModel' => json_decode($this->GetForecastModel(), true, 512, JSON_THROW_ON_ERROR),
@@ -999,7 +1021,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         }
         $installedAt = $wallboxEpoch['timestamp'];
         $fingerprint = hash('sha256', $this->json([
-            'kind'=>'heat-cycle-raw-v3','years'=>$years,'archive'=>$archive,
+            'kind'=>'heat-cycle-raw-v4','years'=>$years,'archive'=>$archive,
             'sources'=>array_intersect_key($groups, array_flip($roles)), 'runtimeId'=>$counterId, 'runtimeScale'=>$counterScale,
             'cfg'=>$cfg, 'flowMaxAge'=>$this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes'),
             'wallboxEpoch'=>$installedAt
@@ -1008,6 +1030,13 @@ class EnergyAnalyzer extends IPSModuleStrict
         catch (Throwable $e) { return $this->json(['status'=>'error','reason'=>'heat_cycle_checkpoint_unreadable',
             'message'=>$e->getMessage(),'note'=>'Kein automatisches Zuruecksetzen.']); }
         if ($state === null) { $state = SEMThermalCycles::begin($fingerprint,$from,$now,$counterId); }
+        if ((int)($state['version'] ?? 0) !== SEMThermalCycles::VERSION) {
+            return $this->json(['status'=>'upgrade_required',
+                'reason'=>'dhw_cycle_classification_updated',
+                'oldAlgorithmVersion'=>(int)($state['version'] ?? 0),
+                'newAlgorithmVersion'=>SEMThermalCycles::VERSION,
+                'note'=>'Nur die 5-Minuten-Heiz-/Warmwasserzyklenanalyse zuruecksetzen. Hauptarchiv-Lernmodell, Heizungs-Stundenkontext und andere Analysen NICHT zuruecksetzen.']);
+        }
         if (($state['fingerprint'] ?? '') !== $fingerprint) {
             return $this->json(['status'=>'unavailable','reason'=>'heat_cycle_settings_changed_reset_required',
                 'note'=>'Erkennungsregeln wurden aktualisiert oder Einstellungen geaendert. Nur die 5-Minuten-Heizzyklusanalyse zuruecksetzen, NICHT den EnergyAnalyzer und NICHT den Heizungs-Stundenkontext.']);
@@ -1020,10 +1049,19 @@ class EnergyAnalyzer extends IPSModuleStrict
         $start = (int)$state['nextTs'];
         $limitHours = max(1, min(168, $this->ReadPropertyInteger('HeatCycleChunkHours')));
         $end = min((int)$state['endTs'], $start + $limitHours * 3600);
+        $requestedEnd = $end;
         $step = SEMThermalCycles::STEP_SECONDS;
-        $count = intdiv($end - $start, $step);
-        $remaining = max(100, min(9000, $this->ReadPropertyInteger('HeatCycleRawCapPerStep')));
+        $rawCap = max(100, min(9000, $this->ReadPropertyInteger('HeatCycleRawCapPerStep')));
         $maxFlowAge = max(10, min(180, $this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes'))) * 60;
+        $autoReadRetries = 0;
+        $lastLimitReason = null;
+        // A 72h window may be safe during winter and exceed the archive's raw
+        // record budget during summer (fast-changing power/temperature values).
+        // Shrink the requested window geometrically, down to ONE 5-min slot.
+        // No counters or checkpoint fields are mutated before a complete read.
+        while (true) {
+        $count = intdiv($end - $start, $step);
+        $remaining = $rawCap;
         $values = [];
         $flowAges = [];
         $hotWaterAges = [];
@@ -1085,9 +1123,29 @@ class EnergyAnalyzer extends IPSModuleStrict
                 $counterRows = array_merge($counterRows, $rows);
             }
         } catch (Throwable $e) {
+            $reason = $e->getMessage();
+            // Retry ONLY known archive quantity limits, never hide broken source
+            // configurations, PHP exceptions or unrelated storage failures.
+            $quantityLimit = str_starts_with($reason, 'too_many_raw_records_id_')
+                || $reason === 'raw_step_budget_exhausted'
+                || str_starts_with($reason, 'invalid_raw_prior_id_')
+                || $reason === 'counter_prior_raw_response_invalid_or_limit';
+            if ($quantityLimit && $count > 1 && $autoReadRetries < 14) {
+                $autoReadRetries++;
+                $lastLimitReason = $reason;
+                $halfSlots = max(1, intdiv($count, 2));
+                $end = $start + $halfSlots * $step;
+                continue;
+            }
             return $this->json(['status'=>'unavailable','reason'=>'heat_cycle_raw_archive_limit_or_error',
-                'message'=>$e->getMessage(),'fromTs'=>$start,'endTs'=>$end,
-                'note'=>'Kein Analyseschritt gespeichert; Zeitfenster (HeatCycleChunkHours) oder Rohwertgrenze verkleinern. Archiv-API maximal 10000 Rohwerte pro Abfrage.']);
+                'message'=>$reason,'fromTs'=>$start,'endTs'=>$end,
+                'requestedEndTs'=>$requestedEnd,'autoReadRetries'=>$autoReadRetries,
+                'smallestWindowReached'=>$quantityLimit && $count <= 1,
+                'note'=>$quantityLimit
+                    ? 'Auch das automatisch verkleinerte Zeitfenster konnte nicht vollstaendig gelesen werden. Vorheriger A/B-Checkpoint unveraendert. Rohwertbudget ggf. erhoehen und Archivquelle pruefen.'
+                    : 'Archivabfrage fehlgeschlagen (kein Mengenlimit). Vorheriger A/B-Checkpoint unveraendert. Symcon-Fehlerdetails pruefen.']);
+        }
+        break;
         }
         // Only a fully read step is ever accumulated and committed.
         foreach ($counterRows as $record) {
@@ -1133,7 +1191,20 @@ class EnergyAnalyzer extends IPSModuleStrict
         }
         $state['nextTs'] = $end;
         ++$state['chunks'];
-        $state['rawSamples'] += max(100, min(9000, $this->ReadPropertyInteger('HeatCycleRawCapPerStep'))) - $remaining;
+        $readRawSamples = $rawCap - $remaining;
+        $state['rawSamples'] += $readRawSamples;
+        // A small persistent trace for diagnosing adaptive windows; the
+        // configured chunk size is NOT part of the analysis fingerprint.
+        $state['rawWindow'] = [
+            'requestedHours'=>round(($requestedEnd-$start)/3600.0,2),
+            'effectiveHours'=>round(($end-$start)/3600.0,2),
+            'retryCount'=>$autoReadRetries,
+            'recordsRead'=>$readRawSamples,
+            'budget'=>$rawCap,
+            'lastLimitReason'=>$lastLimitReason,
+        ];
+        $state['autoReducedRawWindows'] = (int)($state['autoReducedRawWindows'] ?? 0)
+            + (int)($autoReadRetries > 0);
         try { $this->writeHeatCycleCheckpoint($state); }
         catch (Throwable $e) { return $this->json(['status'=>'error','reason'=>'heat_cycle_checkpoint_write_failed',
             'message'=>$e->getMessage(),'note'=>'Vorheriger Checkpoint bleibt unveraendert.']); }
@@ -1148,7 +1219,9 @@ class EnergyAnalyzer extends IPSModuleStrict
             'chunks'=>$state['chunks'],'heatingCycles'=>$report['heating']['cycles'],
             'dhwCycles'=>$report['dhw']['cycles'],
             'runtimeHoursDelta'=>$report['operatingHoursCounter']['measuredRuntimeHours'],
-            'rawSamplesThisStep'=>max(100,min(9000,$this->ReadPropertyInteger('HeatCycleRawCapPerStep')))-$remaining,
+            'rawSamplesThisStep'=>$readRawSamples,
+            'adaptiveWindow'=>$state['rawWindow'],
+            'autoReducedRawWindows'=>$state['autoReducedRawWindows'],
             'counterAvailable'=>$counterId > 0 && is_array($counterMeta)
                 && (int)($counterMeta['RecordCount'] ?? 0) > 0,
             'counterArchivedRecords'=>(int)($counterMeta['RecordCount'] ?? 0),
@@ -1877,6 +1950,8 @@ class EnergyAnalyzer extends IPSModuleStrict
         $this->SetValue('ArchiveProgressTs', 0);
         $this->SetValue('ArchiveProgressPercent', 0.0);
         $this->SetValue('ArchiveProgressChunks', 0);
+        $this->SetValue('LearningLastCheckTs', 0);
+        $this->SetValue('LearningLastResult', '');
         $this->SetValue('AnalysisStatus', 'zurückgesetzt');
         $this->SetValue('AnalysisSummary', '{}');
         return $this->json(['status'=>'reset', 'note'=>'Beim nächsten Analyseschritt beginnt ein neuer Durchlauf.']);
@@ -2207,6 +2282,78 @@ class EnergyAnalyzer extends IPSModuleStrict
         return $this->json(['status' => 'reset', 'note' => 'Nur erlernte Wasch-/Trockengänge zurückgesetzt; Archiv und allgemeine Verbrauchsprofile unverändert.']);
     }
 
+    /**
+     * Low-cost timer entry: only continue an already finished main analysis.
+     * Never start a multi-year first scan in the background. Every successful
+     * update is persisted through the existing verified A/B archive checkpoint.
+     */
+    public function RefreshLearning(): string
+    {
+        $checkedAt = time();
+        try {
+            $state = $this->loadAnalysisState();
+            if ($state === null) {
+                $result = ['status'=>'not_started',
+                    'note'=>'Einmalig die Hauptarchivanalyse starten; danach aktualisiert sie sich automatisch.'];
+            } elseif ((int)($state['nextTs'] ?? 0) < (int)($state['endTs'] ?? 0)) {
+                $result = ['status'=>'initial_analysis_pending',
+                    'processedUntil'=>$state['nextTs'] ?? null,
+                    'targetEnd'=>$state['endTs'] ?? null,
+                    'note'=>'Die erste historische Analyse ist noch nicht fertig. Diese bei Bedarf mit AutoContinue oder manuell abschliessen.'];
+            } else {
+                // ProcessNext uses its own semaphore to protect concurrent timer,
+                // manual dashboard and instance-form requests.
+                $result = json_decode($this->ProcessNext(), true, 512, JSON_THROW_ON_ERROR);
+            }
+        } catch (Throwable $e) {
+            $result = ['status'=>'error','reason'=>'learning_refresh_failed',
+                'message'=>$e->getMessage()];
+        }
+        if (!is_array($result)) {
+            $result = ['status'=>'error','reason'=>'invalid_learning_response'];
+        }
+        $this->SetValue('LearningLastCheckTs', $checkedAt);
+        $message = (string)($result['status'] ?? 'unknown') .
+            (isset($result['reason']) ? ': ' . (string)$result['reason'] : '');
+        if (isset($result['message'])) {
+            $message .= ' (' . substr((string)$result['message'], 0, 170) . ')';
+        }
+        $this->SetValue('LearningLastResult', $message);
+        return $this->json($result);
+    }
+
+    /** Cached diagnostic only, never queries raw/archive history. */
+    public function GetLearningRefreshStatus(): string
+    {
+        try { $state = $this->loadAnalysisState(); }
+        catch (Throwable $e) {
+            return $this->json(['status'=>'error','message'=>$e->getMessage()]);
+        }
+        $last = is_array($state) ? (int)($state['nextTs'] ?? 0) : 0;
+        $target = SEMRollingLearning::safeEnd(time(), $this->ReadPropertyInteger('LearningArchiveDelayMinutes'));
+        $lastCheck = 0;
+        $lastResult = '';
+        try {
+            $lastCheck = (int)$this->GetValue('LearningLastCheckTs');
+            $lastResult = (string)$this->GetValue('LearningLastResult');
+        } catch (Throwable) { /* Fresh instance, variables not initialized. */ }
+        return $this->json([
+            'status'=> $state === null ? 'not_started'
+                : ($last < (int)($state['endTs'] ?? 0) ? 'initial_analysis_pending'
+                    : ($last < $target ? 'catching_up_or_waiting_for_archive' : 'up_to_date')),
+            'enabled'=>$this->ReadPropertyBoolean('ContinuousLearning'),
+            'intervalMinutes'=>max(30,min(1440,$this->ReadPropertyInteger('LearningRefreshMinutes'))),
+            'archiveDelayMinutes'=>max(60,min(1440,$this->ReadPropertyInteger('LearningArchiveDelayMinutes'))),
+            'maxHoursPerStep'=>max(1,min(72,$this->ReadPropertyInteger('LearningMaxHoursPerStep'))),
+            'processedUntil'=>$last ?: null,
+            'safeHorizon'=>$target,
+            'lastCheckTs'=>$lastCheck ?: null,
+            'lastResult'=>$lastResult,
+            'pendingHours'=>$last > 0 ? max(0, intdiv($target - $last, 3600)) : null,
+            'note'=>'Fortschritt und Profilstatistik werden nur nach einem vollstaendig verarbeiteten Archivabschnitt dauerhaft aktualisiert. Fehlende Haus-Rohhistorie wird nicht als gelernt gebucht.'
+        ]);
+    }
+
     public function ProcessNext(): string
     {
         $locked = false;
@@ -2304,9 +2451,40 @@ class EnergyAnalyzer extends IPSModuleStrict
                 'hint'=>'Ab Version 0.3.6 werden Stunden VOR Wallbox-Einbau als wallboxfrei eingelernt. Eine fruehere Analyse muss einmal bewusst zurueckgesetzt und neu erstellt werden. Originalarchiv bleibt erhalten.'
             ]);
         }
-        if ($state['nextTs'] >= $state['endTs']) {
-            $this->SetValue('AnalysisStatus', 'fertig');
-            return $this->GetProfile();
+        if ((int)$state['nextTs'] >= (int)$state['endTs']) {
+            $latestHouseTs = 0;
+            foreach (($sourceCheck['sources']['HousePower']['selectedVariables'] ?? []) as $src) {
+                if (($src['usable'] ?? false) === true) {
+                    $latestHouseTs = max($latestHouseTs, (int)($src['lastArchiveTs'] ?? 0));
+                }
+            }
+            $nextTarget = SEMRollingLearning::nextTarget(
+                (int)$state['nextTs'], $now,
+                $this->ReadPropertyInteger('LearningArchiveDelayMinutes'),
+                $this->ReadPropertyInteger('LearningMaxHoursPerStep'),
+                $latestHouseTs
+            );
+            if ($nextTarget === null) {
+                $this->SetValue('AnalysisStatus', 'fertig');
+                $safeHorizon = SEMRollingLearning::safeEnd($now,
+                    $this->ReadPropertyInteger('LearningArchiveDelayMinutes'));
+                $houseCompleteUntil = intdiv($latestHouseTs, 3600) * 3600;
+                $waitingForArchive = (int)$state['nextTs'] < $safeHorizon
+                    && $houseCompleteUntil <= (int)$state['nextTs'];
+                return $this->json([
+                    'status'=>$waitingForArchive ? 'waiting_for_house_archive' : 'up_to_date',
+                    'processedUntil'=>(int)$state['nextTs'],
+                    'targetEnd'=>(int)$state['endTs'],
+                    'latestHouseArchiveTs'=>$latestHouseTs ?: null,
+                    'safeHorizon'=>$safeHorizon,
+                    'note'=>$waitingForArchive
+                        ? 'Das Hausleistungsarchiv liefert noch keine neuen vollstaendigen Stunden. Bitte Archivierung und Variablen-ID pruefen; Lernmodell nicht zuruecksetzen.'
+                        : 'Keine neuen vollstaendigen Hausverbrauchsstunden vorhanden. Lernmodell unveraendert; naechste automatische Pruefung folgt.'
+                ]);
+            }
+            // Never mutate the saved state until this whole new interval has
+            // passed source validation AND been durably committed.
+            $state['endTs'] = $nextTarget;
         }
         $start = (int)$state['nextTs'];
         $end = min((int)$state['endTs'], $start + max(1, min(90, $this->ReadPropertyInteger('ChunkDays'))) * 86400);

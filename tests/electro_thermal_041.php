@@ -38,7 +38,7 @@ for($i=0;$i<52;$i++){
         $cfg,0,$w,0,-2.0,false);
 }
 $r=SEMThermalCycles::report($s);
-assert($r['algorithmVersion']===3);
+assert($r['algorithmVersion']===4);
 assert($r['heating']['cycles']>=1,json_encode($r['heating']));
 assert($r['heating']['electricallyCorroboratedCycles']>=1,json_encode($r['recentCycles']));
 assert($r['heating']['meanEstimatedElectricalDurationMinutes']<=35);

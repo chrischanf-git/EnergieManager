@@ -418,9 +418,21 @@
             {name:'Stunden Hausgesamtverbrauch',value:fmt(model.houseSamples)},
             {name:'Stunden Haus ohne Wallbox',value:fmt(model.withoutWallboxSamples)},
             {name:'Zuletzt analysiert',value:date(model.processedUntil)},
+            {name:'Kontinuierliches Nachlernen',value:hist.continuousLearning?.enabled?'Ein (alle '+fmt(hist.continuousLearning.intervalMinutes)+' Min.)':'Aus'},
+            {name:'Letzte Nachlernprüfung',value:date(hist.continuousLearning?.lastCheckTs)},
+            {name:'Letzter Prüfstatus',value:hist.continuousLearning?.lastResult||'Noch kein Prueflauf'},
             {name:'Analyse komplett',value:model.analysisCompleted?'Ja':'Nein'},
             {name:'WW-Temperaturanstiegsstunden',value:fmt(model.thermalIndicators?.warmWaterRisingHours)}]);
-          box.append(elm('div','sem-small','Lernmodelle sind statistische Profile, keine gemessenen Verdichterlaufzeiten. Nur bei genügend historischen Stunden und passenden Messpunkten in die SmartCharge-Prognose eingebunden.'));
+          box.append(elm('div','sem-small','Lernmodelle sind statistische Profile, keine gemessenen Verdichterlaufzeiten. Nur bei genuegend historischen Stunden und passenden Messpunkten in die SmartCharge-Prognose eingebunden.'));
+          const learn=hist.continuousLearning||{};
+          if(learn.enabled){
+            box.append(elm('div','sem-note','Automatisches Nachlernen aktiv: alle '+fmt(learn.intervalMinutes)+' Minuten, nur abgeschlossene Archivstunden mit '+fmt(learn.archiveDelayMinutes)+' Minuten Sicherheitsabstand. Neue Daten werden dem bestehenden Modell hinzugefuegt.'));
+          }else{
+            box.append(elm('div','sem-note','Automatisches Nachlernen ausgeschaltet. Einstellungen / Archiv und automatische Analyse.'));
+          }
+          if(learn.pendingHours>24){
+            box.append(elm('div','sem-alert','Nachlernen liegt etwa '+fmt(learn.pendingHours)+' Stunden hinter dem sicheren Archivhorizont. Letzter Pruefstatus: '+(learn.lastResult||'noch kein Prüflauf')));
+          }
           showProgress(box,hist,'Hauptarchiv · Verbrauchsprofil','process');
           addSection(box,'Verbrauchsmuster');renderHourlyChart(box,hist.hourly||{});
           addSection(box,'Wetter und Hausverbrauch');const bins=linked.temperatureBins||[];
@@ -463,7 +475,7 @@
           addSection(box,'Neue Wärmepumpen-Zyklenerkennung · 5-Minuten-Daten');
           box.append(elm('div','sem-small','Vorlaufanstieg und Abkühlspur sind Temperaturindikatoren, KEINE gemessene Verdichterlaufzeit. 5-Minuten-Raster bedeutet nicht automatisch 5-Minuten-Rohdaten. Neue Auswertung trennt Zeit bis zur Erkennungsschwelle, Temperaturspur bis zur Abkühlung und Zuverlässigkeit der zugrundeliegenden Rohmesswerte.'));
           if(heatCycles.status==='upgrade_required'){
-            box.append(elm('div','sem-alert sem-error','Erkennungsversion geändert: Alte Zykluszeiten (häufig 100/160 Minuten) sind nicht als Verdichterlaufzeit verwendbar. Bitte nur „Heiz-/WW-Zyklen zurücksetzen“ und diese Auswertung neu starten. Hauptanalyse und Heizungs-Stundenkontext behalten!'));
+            box.append(elm('div','sem-alert sem-error','Die Warmwasser-Klassifikation wurde verbessert (Version 4). Damit alte und neue Zykluszahlen nicht vermischt werden: Bitte nur „Heiz-/WW-Zyklen zurücksetzen“ und diese Auswertung neu starten. Hauptanalyse, Lernmodell und Heizungs-Stundenkontext unverändert behalten!'));
             showProgress(box,heatCycles,'Heiz-/WW-Zyklen (5 Minuten)',null);
           }else{
             const hc=elm('div','sem-grid');
@@ -495,12 +507,66 @@
               const stored=heatCycles.storageMode==='sharded_persistent_attributes';
               box.append(elm('div','sem-small','Analyse-Zwischenstand: '+(stored?'dauerhaft in geprüften A/B-Teilen gespeichert':'altes Einzelattribut – wird beim nächsten Analyseschritt automatisch übernommen')+'. Hauptanalyse und Lernmodell bleiben unangetastet.'));
             }
+            const rawWin=heatCycles.rawWindow||{};
+            if(Number(rawWin.retryCount||0)>0){
+              box.append(elm('div','sem-note','Rohdatenfenster automatisch verkleinert: '+fmt(rawWin.requestedHours,2)+' → '+fmt(rawWin.effectiveHours,2)+' Stunden ('+fmt(rawWin.retryCount)+' Versuche mit kleinerem Fenster). Der letzte Abschnitt wurde vollständig gelesen und gespeichert; die Analyse setzt beim nächsten 5-Minuten-Abschnitt fort. Insgesamt '+fmt(heatCycles.autoReducedRawWindows||0)+' automatische Anpassungen.'));
+            }
+            const setpointStats=heatCycles.dhwSetpointModes||{};
+            addSection(box,'WW-Sollwert · normale Aufheizung / PV-Überschuss-Anhebung');
+            if(setpointStats.status==='partial_history'){
+              const boostGrid=elm('div','sem-grid');
+              boostGrid.append(card('WW-Zyklen mit Sollwert ≥ 58 °C',fmt(setpointStats.pvBoostRequested),'Verdachtszyklen','Die Regelung forderte einen hohen Warmwasser-Sollwert an. Bei dieser Anlage z. B. bei PV-Überschuss und vollem Speicher. Keine direkte PV-Energiemessung.'));
+              boostGrid.append(card('WW-Zyklen mit normalem Sollwert',fmt(setpointStats.regularSetpoint),'Verdachtszyklen','Ermittelte Solltemperatur unter 58 °C.'));
+              boostGrid.append(card('WW-Zyklen ohne belastbaren Sollwert',fmt(setpointStats.setpointUnknown),'Verdachtszyklen','Zu diesem Zyklus wurde keine zeitlich passende historische Solltemperatur gefunden.'));
+              box.append(boostGrid);
+              box.append(elm('div','sem-small','PV-Boost-Unterscheidung wird ab '+date(setpointStats.observedFromTs)+' gesammelt; die Gesamtzahl von '+fmt(heatCycles.dhw?.cycles||0)+' WW-Verdachtszyklen enthält zusätzlich frühere, unklassifizierte Ereignisse. Ein WW-Ist-Peak von 55–56 °C beweist für sich allein keinen PV-Boost.'));
+            }else{
+              box.append(elm('div','sem-note','Neue PV-Boost-Sollwertklassifikation startet mit dem nächsten analysierten Abschnitt. Alte Zykluszählungen bleiben erhalten.'));
+            }
             const dhwCount=Number(heatCycles.dhw?.cycles||0),dhwElectric=Number(heatCycles.dhw?.electricallyCorroboratedCycles||0);
             if(dhwCount>=20&&dhwElectric/dhwCount<0.4){
               box.append(elm('div','sem-note','Achtung Datenqualität: Nur '+fmt(100*dhwElectric/dhwCount,1)+' % der vermuteten Warmwasserzyklen haben einen passenden elektrischen Lastimpuls. Diese Zyklen nicht als sicher bestätigte Verdichterstarts interpretieren.'));
             }
             if(Number(heatCycles.flowHeldOver15minPercent||0)>=30){
               box.append(elm('div','sem-note','Viele Vorlaufwerte sind älter als 15 Minuten ('+fmt(heatCycles.flowHeldOver15minPercent,1)+' %). Das kann Anzahl und Dauer kurzer Zyklen verfälschen; Details unten.'));
+            }
+            const wwReference=heatCycles.dhwTemperatureEvents||{};
+            addSection(box,'Warmwasser-Ist · unabhängige Gegenprobe');
+            if(wwReference.status==='diagnostic_only'){
+              const wwGrid=elm('div','sem-grid');
+              wwGrid.append(card('WW-Ist-Aufheizungen',fmt(wwReference.events),'Temperaturereignisse','Aus echten, unterschiedlichen Warmwasser-Ist-Rohmessungen – unabhängig vom Vorlauf. Keine gemessenen Verdichterstarts.'));
+              wwGrid.append(card('Davon mit Stromimpuls',fmt(wwReference.electricMatched),'Ereignisse','Zeitlich passender, bereinigter Hausleistungsanstieg – keine separate Wärmepumpenmessung.'));
+              wwGrid.append(card('Davon mit hohem Vorlauf',fmt(wwReference.withFlowHigh),'Ereignisse','Vorlauf erreichte mindestens 44,5 °C mit ausreichend frischem Messbeleg.'));
+              wwGrid.append(card('WW-Rohmessungen',fmt(wwReference.actualRawMeasurements),'unterschiedliche Archivwerte','Wiederholte alte Messwerte im 5-Minuten-Raster werden nicht als neue Messung gezählt.'));
+              box.append(wwGrid);
+              if(wwReference.setpointModes?.status==='partial_history'){
+                const mode=wwReference.setpointModes;
+                box.append(elm('div','sem-small','Unabhängige WW-Ist-Ereignisse seit '+date(mode.observedFromTs)+': PV-Boost-Sollwert '+fmt(mode.pvBoostRequested)+' · normaler Sollwert '+fmt(mode.regularSetpoint)+' · Sollwert unbekannt '+fmt(mode.setpointUnknown)+'. Nicht zu den Vorlaufzyklen addieren.'));
+              }
+              const wwObserved=Number(wwReference.events||0),thermallyClassified=Number(heatCycles.dhw?.cycles||0);
+              if(wwObserved>=8 && wwObserved>=3*Math.max(1,thermallyClassified)){
+                box.append(elm('div','sem-alert','Auffällige Abweichung: '+fmt(wwObserved)+' Warmwasser-Ist-Temperaturanstiege, aber nur '+fmt(thermallyClassified)+' Vorlaufzyklen als Warmwasser eingestuft. Sehr wahrscheinlich übersehen die strengen Vorlaufregeln Ereignisse. Zunächst Rohwerte und Beispiele prüfen, Zähler nicht einfach addieren.'));
+              }
+              if(wwReference.historicalCoverageIncomplete){
+                box.append(elm('div','sem-note','Diese Gegenprobe wurde erst während einer laufenden Analyse eingeführt. Ältere Zeiträume sind nicht nachberechnet. Für eine einheitliche Auswertung nur die 5-Minuten-Zyklenerkennung neu starten.'));
+              }
+              box.append(elm('div','sem-small','Erfasst ab '+date(wwReference.observedFromTs)+' · Rohwert-Lücken/zu alte WW-Werte: '+fmt(wwReference.missingOrOldSlots)+
+                ' Rasterpunkte · unsichere Aufheizereignisse: '+fmt(wwReference.lowConfidence)+
+                ' · Hysterese-Bedarf beim Beginn: '+fmt(wwReference.withTargetDemand)+
+                '. Dies sind WW-Ist-Aufheizungen und KEINE zusätzlich zu den Vorlaufzyklen zählbaren Verdichterstarts.'));
+              if((wwReference.recentEvents||[]).length){
+                const wwDetails=elm('details','sem-advanced');
+                wwDetails.append(elm('summary','','Letzte unabhängige WW-Ist-Aufheizungen'));
+                table(wwDetails,[['time','Beginn'],['rise','WW-Anstieg K',true],['duration','Anstieg min',true],['power','Strombeleg'],['flow','Vorlauf °C',true],['quality','Belegqualität']],
+                  wwReference.recentEvents.slice(0,20).map(c=>({
+                    time:date(c.startTs),rise:fmt(c.riseK,1),duration:fmt(c.durationMinutes,0),
+                    power:c.electricCorrelated?'passend':'kein Beleg',flow:fmt(c.peakFlowC,1),
+                    quality:(c.confidence==='low'?'eingeschränkt':'mehrere Rohwerte')+(c.setpointMode==='pv_boost_requested'?' · PV-Boost-Soll':c.setpointMode==='setpoint_unknown'?' · Soll unbekannt':' · normaler Soll')
+                  })));
+                box.append(wwDetails);
+              }
+            }else{
+              box.append(elm('div','sem-note','Die unabhängige Auswertung der Warmwasser-Ist-Temperatur beginnt nach dem Neustart der neuen 5-Minuten-Erkennung. Hauptverbrauchsprofil und Stunden-Heizkontext bleiben bestehen.'));
             }
             const audit=heatCycles.runtimeValidation||{};
             addSection(box,'Gegenprobe · Betriebsstundenzähler und elektrische Heizphasen');
@@ -687,7 +753,9 @@
         ['qualityReport','Prognosequalität anzeigen','Bereits gespeicherte Vergleichswerte ohne Archivabfrage.'],
         ['evaluateQuality','Abgeschlossene Stunden auswerten','Archiv-Istwerte nur für fällige Stunden lesen (maximal 24 Stunden pro Schritt).'],
         ['applianceRecommendations','PV-Wasch-/Trocknerstartzeiten berechnen','Aktuelle Stundenprognose und bereits erkannte Programmprofile vergleichen; keine Schaltbefehle.'],
-        ['resetQuality','Nur Qualitäts-Historie zurücksetzen','Löscht ausschliesslich frühere Prognosevergleiche – nicht die Analyseprofile oder das Archiv.']]:[['storageDiagnostics','Archiv-Fortschritt prüfen','Komprimierten Zwischenstand und dauerhafte Sicherung kontrollieren.'],['checkSources','Archivquellen prüfen','Historie, Archivierung und Variablenzuordnung.'],['wallboxBoundary','Wallbox-Einbauzeit prüfen','Zeitgrenze zwischen früheren wallboxfreien und neuen gepaarten Hausstunden anzeigen.'],['findCandidates','Fehlende Quellen suchen','Im Archiv nach historischen Messwerten suchen.'],['findAlternatives','Alternative Archiv-IDs finden','Alte oder neue Variablen für dieselbe Messgröße.'],['process','Archivabschnitt analysieren','Eine begrenzte Portion historischer Stunden auswerten.'],['profile','Historische Profile anzeigen','Verbrauchsmuster und Saisonstatistik.'],['forecastModel','Gelerntes Modell anzeigen','Nur statistischen Cache anzeigen, keine Archivabfrage.'],['quality','Plausibilitätsbericht','Verworfene Ausreißer und korrigierte Stunden.'],['linked','Wetter-Zusammenhänge analysieren','Hausverbrauch und Temperatur stundenweise verknüpfen.'],['linkedProfile','Wetteranalyse anzeigen','Stromverbrauch nach Temperaturstufen.'],
+        ['resetQuality','Nur Qualitäts-Historie zurücksetzen','Löscht ausschliesslich frühere Prognosevergleiche – nicht die Analyseprofile oder das Archiv.']]:[['storageDiagnostics','Archiv-Fortschritt prüfen','Komprimierten Zwischenstand und dauerhafte Sicherung kontrollieren.'],['checkSources','Archivquellen prüfen','Historie, Archivierung und Variablenzuordnung.'],['wallboxBoundary','Wallbox-Einbauzeit prüfen','Zeitgrenze zwischen früheren wallboxfreien und neuen gepaarten Hausstunden anzeigen.'],['findCandidates','Fehlende Quellen suchen','Im Archiv nach historischen Messwerten suchen.'],['findAlternatives','Alternative Archiv-IDs finden','Alte oder neue Variablen für dieselbe Messgröße.'],['process','Archivabschnitt analysieren','Eine begrenzte Portion historischer Stunden auswerten.'],
+        ['refreshLearning','Hausmodell jetzt nachlernen','Nur neue vollstaendig archivierte Stunden an das bestehende Lernmodell anhaengen.'],
+        ['learningStatus','Automatisches Nachlernen: Status','Pruefen ob der Timer aktiv ist und wann neue Daten zuletzt gelesen wurden.'],['profile','Historische Profile anzeigen','Verbrauchsmuster und Saisonstatistik.'],['forecastModel','Gelerntes Modell anzeigen','Nur statistischen Cache anzeigen, keine Archivabfrage.'],['quality','Plausibilitätsbericht','Verworfene Ausreißer und korrigierte Stunden.'],['linked','Wetter-Zusammenhänge analysieren','Hausverbrauch und Temperatur stundenweise verknüpfen.'],['linkedProfile','Wetteranalyse anzeigen','Stromverbrauch nach Temperaturstufen.'],
         ['thermalNext','Wärmepumpen-Kontext analysieren','Einen begrenzten Archivabschnitt für Heizindikatoren, Warmwasseranstiege und zeitgleiche Hausleistung auswerten.'],
         ['thermalProfile','Heizungs-/WW-Ergebnisse anzeigen','Zeitgleiche Vorlauf-/Rücklauf-Differenzen und bereinigte Hausleistung, keine echte Verdichterleistungsmessung.'],
         ['resetThermal','Nur Wärmepumpen-Kontext zurücksetzen','Löscht ausschließlich die eigenständige Wärmekontext-Auswertung; Verbrauchslernmodell bleibt.'],
@@ -704,8 +772,8 @@
           ['Quellen und Einstellungen',['discover','adopt']],
           ['Zurücksetzen',['resetQuality']]]:[
           ['Verbindung und Quellendiagnose',['ping','storageDiagnostics','checkSources','wallboxBoundary','findCandidates','findAlternatives']],
-          ['Analyseergebnisse',['profile','forecastModel','quality','linkedProfile','thermalProfile','heatCyclesProfile','heatCycleStorage','applianceProfile']],
-          ['Analyse manuell starten',['process','linked','thermalNext','heatCyclesNext','processAppliances']],
+          ['Analyseergebnisse',['learningStatus','profile','forecastModel','quality','linkedProfile','thermalProfile','heatCyclesProfile','heatCycleStorage','applianceProfile']],
+          ['Analyse manuell starten',['refreshLearning','process','linked','thermalNext','heatCyclesNext','processAppliances']],
           ['Gezielt zurücksetzen',['resetLinked','resetThermal','resetHeatCycles','resetAppliances','reset']]];
         const all=new Map(commands.map(c=>[c[0],c]));
         const renderOne=(list)=>{const group=elm('div','sem-action-group');list.forEach(id=>{

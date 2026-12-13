@@ -54,7 +54,7 @@ final class SEMFormLayout
         $groups = [
             self::panel('01 · Archiv und automatische Analyse', array_merge([
                 $label('Historische Hauptanalyse. Fortschritt und Startknopf stehen im Bereich „Analyse starten“ direkt nebeneinander.')
-            ], $use(['ArchiveInstance','HistoryYears','ChunkDays','UpdateMinutes','AutoContinue','ArchiveProgressLogging'])), true),
+            ], $use(['ArchiveInstance','HistoryYears','ChunkDays','UpdateMinutes','AutoContinue','ContinuousLearning','LearningRefreshMinutes','LearningArchiveDelayMinutes','LearningMaxHoursPerStep','ArchiveProgressLogging'])), true),
             self::panel('02 · Elektrische Messwerte', array_merge([
                 $label('Hausleistung = Gesamtverbrauch. Wallbox, Waschmaschine und Trockner nicht nochmals addieren. Variablen in W, Faktor normalerweise 1.')
             ], $pairs(['HousePower','GridPower','PvPower','WallboxPower','WasherPower','DryerPower']))),
@@ -114,9 +114,10 @@ final class SEMFormLayout
                 $button
             ]];
         }
+        $startItems[] = $get('SEA_RefreshLearning');
         $actionList=[self::panel('Analyse starten · Fortschritt', $startItems, true)];
         $actionGroups=[
-            'Ergebnisse und Lernmodell'=>['SEA_GetProfile','SEA_GetForecastModel','SEA_GetLinkedProfile','SEA_GetThermalProfile','SEA_GetHeatCyclesProfile','SEA_GetHeatCycleStorageStatus','SEA_GetApplianceProfile'],
+            'Ergebnisse und Lernmodell'=>['SEA_GetLearningRefreshStatus','SEA_GetProfile','SEA_GetForecastModel','SEA_GetLinkedProfile','SEA_GetThermalProfile','SEA_GetHeatCyclesProfile','SEA_GetHeatCycleStorageStatus','SEA_GetApplianceProfile'],
             'Datenquellen und Plausibilität'=>['SEA_CheckSources','SEA_GetWallboxBoundary','SEA_FindArchiveCandidates','SEA_FindArchiveAlternatives','SEA_GetQualityReport','SEA_GetArchiveStorageDiagnostics'],
             'Analyse gezielt zurücksetzen (Vorsicht)'=>['SEA_ResetLinkedAnalysis','SEA_ResetThermalAnalysis','SEA_ResetHeatCycles','SEA_ResetApplianceAnalysis','SEA_ResetAnalysis'],
             'Fehlerdiagnose'=>['SEA_GetDashboardTransportDiagnostics']

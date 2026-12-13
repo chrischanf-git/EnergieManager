@@ -1,3 +1,39 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.19
+
+**Neu: Das fertige Hausverbrauchs-Lernmodell lernt laufend weiter.** Bis 0.3.18 blieb das Archiv-Enddatum nach Erreichen von 100 % eingefroren; der Status `ready` bedeutete nur, dass die damalige Analyse vollständig war. Ab 0.3.19 prüft ein eigener Timer auf neue, **vollständig archivierte** Hausleistungsstunden und erweitert das vorhandene Lernmodell ohne Neustart. Standard: alle **120 Minuten**, **120 Minuten Sicherheitsabstand**, höchstens **24 Stunden** pro Durchlauf (bei Rückstand über mehrere Durchläufe). Neue Statistik wird im bewährten dauerhaften A/B-Checkpoint gesichert; keine doppelt gelernten Stunden. Letzter Datenstand und letzter Nachlern-Check stehen separat in der Visualisierung und den Diagnosevariablen.
+
+**Installation:** Repository/Modulbibliothek aktualisieren; vorhandene EnergyAnalyzer-Instanz und **alle Analysen behalten, nichts zurücksetzen**. In der Analyzer-Konfiguration **„Fertiges Hausverbrauchsmodell dauerhaft automatisch nachlernen“** (standardmäßig EIN) kontrollieren. Für die ca. sechs Tage seit dem letzten Scan am 07.12.2026 kann „Hausmodell jetzt nachlernen“ mehrfach einen je 24 Stunden großen Abschnitt aufholen; weitere Abschnitte erledigt der Timer. Wenn neue Hausarchivwerte fehlen, wird der Fortschritt ausdrücklich **nicht** erhöht. Die anderen Heiz-, Wetter- und Geräteanalysen haben weiterhin eigene Timer.
+
+Details und Testergebnisse: [`docs/v0.3.19-continuous-house-learning.md`](docs/v0.3.19-continuous-house-learning.md). Der SmartCharge-v1-Vertrag bleibt unverändert; keine Gerätsteuerung.
+
+---
+
+# Symcon EnergyManager / EnergyAnalyzer 0.3.18
+
+**Behoben: Rohdatenlimit stoppt 5-Minuten-Heizzyklusanalyse bei ca. 73,6 %.** Die Screenshot-Meldung stammte von der Rohdaten-Archivabfrage (gemeinsames Rohwertbudget / 10.000er-Archivgrenze), nicht vom dauerhaften A/B-Checkpoint. Das Modul reduziert zu große Zeitfenster nun selbstständig in Schritten bis minimal fünf Minuten und speichert nur vollständig verarbeitete Intervalle. Die Kachel zeigt die letzte Fensteranpassung (`rawWindow`) und deren Häufigkeit (`autoReducedRawWindows`). **Kein Reset erforderlich.**
+
+**Neu: PV-Überschuss-Warmwasser von normalen Aufheizungen unterscheiden.** Laut Betreiber wird bei vollem Akku und PV-Überschuss der WW-Sollwert auf **60 °C** erhöht. Neu verarbeitete WW-Verdachtszyklen und echte WW-Ist-Anstiegsereignisse werden anhand des **historisch aufgezeichneten Sollwerts** getrennt in normale Solltemperatur, hohe Sollwertanforderung (>= 58 °C, **PV-Boost angefordert**) und unbekannten Sollwert gezählt. Hohe **Ist**temperatur allein genügt nicht. Keine rückwirkende Rekonstruktion aus alten Summen, ab Update gekennzeichneter Abdeckungsbeginn, unveränderte Algorithmusversion 4 / Checkpoint / SmartCharge-Vertrag.
+
+**Installation:** Repository + Modulbibliothek aktualisieren, vorhandene Analyzer-Instanz behalten, unter Heizzyklen einen weiteren Analyseschritt ausführen. **Weder Hauptanalyse noch 5-Minuten-Analyse zurücksetzen.**
+
+Technische Details: [`docs/v0.3.18-adaptive-raw-and-dhw-pv-boost.md`](docs/v0.3.18-adaptive-raw-and-dhw-pv-boost.md).
+
+---
+
+# Symcon EnergyManager / EnergyAnalyzer 0.3.17
+
+## Warmwasser-Aufheizungen waren bei spärlichen Vorlaufdaten untererfasst
+
+- **Neue unabhängige Gegenprobe `dhwTemperatureEvents`**: erkennt mehrfach belegte echte Warmwasser-**Ist**-Temperaturanstiege aus den Archivzeitstempeln von `HotWaterC`, selbst wenn die Vorlaufkurve wegen zu seltener Rohmessungen keinen 16-K-Anstieg zeigt. Die 5-Minuten-Fortschreibung selbst erzeugt keine neuen Ereignisse. Misst **keine** Verdichterstarts.
+- Prüft separat **Stromimpuls, hohen Vorlauf, Hysterese-Bedarf, Rohwertanzahl und Unsicherheit**. In der Visualisierung auf der Seite **Heizzyklen** eine neue Gegenprobe mit den zuletzt gefundenen Ereignissen und Warnung bei deutlich abweichenden Zahlen.
+- **Klassifikation korrigiert**: Bei einem späten Vorlauftrigger wird der tatsächliche WW-Ist-Anstieg nun auch aus älteren, echten Rohwerten vor dem Trigger berücksichtigt, statt erst ab der Schwellenüberschreitung zu zählen.
+- Die alte Thermik-Klassifikation ändert sich, daher **Algorithmusversion 4**. Um **keine gemischten Alt-/Neu-Statistiken** zu speichern, bitte nach Update **ausschließlich die 5-Minuten-Heiz-/Warmwasserzyklenanalyse bewusst zurücksetzen und neu starten**. Die Hauptanalyse, Heizungs-Stundenkontext, das aktive Hausverbrauchsmodell, Waschprofile und SmartCharge müssen **nicht** zurückgesetzt werden.
+- `SEM_GetForecast()` und die Prognosequalität bleiben unverändert; **keine automatische Gerätesteuerung** oder Addition von vermutetem Heizstrom.
+
+Details und Schritt-für-Schritt-Anleitung: [`docs/v0.3.17-dhw-countercheck.md`](docs/v0.3.17-dhw-countercheck.md).
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.16
 
 ## Neue unabhängige strombasierte Wärmepumpen-Kandidaten

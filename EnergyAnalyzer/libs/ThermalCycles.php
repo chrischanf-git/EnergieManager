@@ -12,11 +12,13 @@ declare(strict_types=1);
  */
 require_once __DIR__ . '/ElectroThermal.php';
 require_once __DIR__ . '/ElectricalFirst.php';
+require_once __DIR__ . '/DhwTemperatureEvents.php';
+require_once __DIR__ . '/DhwSetpointMode.php';
 require_once __DIR__ . '/ThermalRuntimeAudit.php';
 
 final class SEMThermalCycles
 {
-    public const VERSION = 3;
+    public const VERSION = 4;
     public const STEP_SECONDS = 300;
 
     public static function begin(string $fingerprint, int $from, int $end, int $counterId): array
@@ -34,6 +36,8 @@ final class SEMThermalCycles
             'runtimeAudit'=>SEMThermalRuntimeAudit::begin(),
             'incompleteCycles' => 0, 'recentCycles' => [],
             'history' => [], 'active' => null, 'lastSlotTs' => null,
+            'dhwPrehistory'=>[], 'dhwReference'=>SEMDhwTemperatureEvents::begin($from),
+            'dhwSetpointModes'=>[],
             'dhwDemandSlots' => 0, 'dhwTargetPairs' => 0,
             'settings' => [],
             'counter' => ['variableId' => $counterId, 'lastTs' => null,
@@ -69,6 +73,10 @@ final class SEMThermalCycles
         ?float $outsideC = null, bool $applianceUncertain = false,
         ?int $hotWaterAgeSeconds = null): void
     {
+        if (!isset($s['dhwSetpointModes']) || !is_array($s['dhwSetpointModes'])) {
+            $s['dhwSetpointModes'] = [];
+        }
+        SEMDhwSetpointMode::ensure($s['dhwSetpointModes'], $ts);
         $heatingRise = max(4.0, min(18.0, (float)($config['heatingRiseK'] ?? 8.0)));
         $dhwRise = max($heatingRise + 2.0, min(35.0, (float)($config['dhwRiseK'] ?? 16.0)));
         $hysteresis = max(1.0, min(15.0, (float)($config['dhwHysteresisK'] ?? 4.0)));
@@ -96,6 +104,21 @@ final class SEMThermalCycles
             $powerAgeSeconds, $flowC, $flowAgeSeconds, $returnC,
             $dhwC, $hotWaterAgeSeconds, $targetC, $outsideC,
             $applianceUncertain, $config);
+        // Independent source-based hot-water reheating detector. Unlike the
+        // FlowC ramp detector, it still works with sparse/absent supply data.
+        SEMDhwTemperatureEvents::addSample($s['dhwReference'], $ts,
+            $dhwC, $hotWaterAgeSeconds, $targetC,
+            $flowC, $flowAgeSeconds, $s['powerHistory'], $config);
+        if ($dhwC !== null && is_finite($dhwC) && $dhwC >= 10 && $dhwC <= 90
+            && $hotWaterAgeSeconds !== null && $hotWaterAgeSeconds >= 0
+            && $hotWaterAgeSeconds <= 45*60) {
+            $sourceTs=$ts-$hotWaterAgeSeconds;
+            if (($s['dhwPrehistory'][count($s['dhwPrehistory'])-1]['ts'] ?? null) !== $sourceTs) {
+                $s['dhwPrehistory'][]=['ts'=>$sourceTs,'c'=>$dhwC];
+            }
+        }
+        $s['dhwPrehistory']=array_values(array_filter($s['dhwPrehistory'],
+            static fn(array $p): bool => (int)$p['ts'] >= $ts-120*60));
         if (($s['lastSlotTs'] ?? null) !== null && $ts !== (int)$s['lastSlotTs'] + self::STEP_SECONDS) {
             self::finish($s, (int)$s['lastSlotTs'], true, $heatingRise);
             $s['history'] = [];
@@ -156,6 +179,17 @@ final class SEMThermalCycles
                         $rampSamples[(int)$point['ts']] = true;
                     }
                 }
+                // WW-Ist can already have risen before a sparse FlowC signal
+                // crosses the heating threshold. The old implementation used
+                // the *late trigger instant* as the WW baseline and therefore
+                // misclassified real DHW reheats as space-heating cycles.
+                $waterBaseline=null;
+                foreach ($s['dhwPrehistory'] as $point) {
+                    if ((int)$point['ts'] < $onsetTs-45*60
+                        || (int)$point['ts'] > $onsetTs+5*60) { continue; }
+                    $waterBaseline=$waterBaseline === null
+                        ? (float)$point['c'] : min($waterBaseline,(float)$point['c']);
+                }
                 $s['active'] = [
                     'startTs' => $onsetTs, 'baselineC' => (float)$baseline['flowC'],
                     'heatingThresholdTs' => $ts,
@@ -171,20 +205,35 @@ final class SEMThermalCycles
                         static fn(array $p): bool => (int)$p['ts'] >= $onsetTs-75*60)),
                     'electricRiseW' => (float)($config['electricRiseW'] ?? 900.0),
                     'outsideCAtStart' => $outsideC,
-                    'hotWaterAtStart' => $dhwC !== null && is_finite($dhwC) ? $dhwC : null,
+                    'hotWaterAtStart' => $waterBaseline ?? ($dhwC !== null && is_finite($dhwC) ? $dhwC : null),
                     'hotWaterMaxFirstHour' => $dhwC !== null && is_finite($dhwC) ? $dhwC : null,
+                    'hotWaterLastSourceTs'=>null,
+                    'hotWaterRawPoints'=>0,
+                    'targetMaxDuringC'=>SEMDhwSetpointMode::validTarget($targetC),
                 ];
             }
         }
         if (!is_array($s['active'])) { return; }
         $a = &$s['active'];
+        if ($ts <= (int)$a['peakTs'] + 10*60) {
+            $a['targetMaxDuringC'] = SEMDhwSetpointMode::maxTarget(
+                $a['targetMaxDuringC'] ?? null, $targetC);
+        }
         $a['lastTs'] = $ts;
         $rampElapsed = $ts - (int)$a['startTs'];
         if ($rampElapsed <= 105*60 && (($a['powerWindow'][count($a['powerWindow'])-1]['ts'] ?? null) !== $ts)) {
             $a['powerWindow'][] = $powerPoint;
         }
-        if ($rampElapsed <= 60*60 && $dhwC !== null && is_finite($dhwC) && $dhwC >= 10 && $dhwC <= 90) {
-            $a['hotWaterMaxFirstHour'] = max((float)($a['hotWaterMaxFirstHour'] ?? $dhwC), $dhwC);
+        if ($rampElapsed <= 60*60 && $dhwC !== null && is_finite($dhwC)
+            && $dhwC >= 10 && $dhwC <= 90 && $hotWaterAgeSeconds !== null
+            && $hotWaterAgeSeconds >= 0 && $hotWaterAgeSeconds <= 45*60) {
+            $waterSourceTs=$ts-$hotWaterAgeSeconds;
+            if ($waterSourceTs >= (int)$a['startTs']-5*60
+                && $waterSourceTs !== ($a['hotWaterLastSourceTs'] ?? null)) {
+                $a['hotWaterLastSourceTs']=$waterSourceTs;
+                ++$a['hotWaterRawPoints'];
+                $a['hotWaterMaxFirstHour'] = max((float)($a['hotWaterMaxFirstHour'] ?? $dhwC), $dhwC);
+            }
         }
 
         if ($rampElapsed <= 40 * 60) {
@@ -231,9 +280,12 @@ final class SEMThermalCycles
         // Secondary corroboration: a high supply temperature PLUS a real
         // DHW-temperature increase (not simply a nominal setpoint) can confirm
         // water heating despite a smoothed/missing 16K flow transition.
-        $dhwCorroborated = (float)$a['peakC'] >= 44.5 && $riseK >= 11.0
-            && $dhwTempRiseK !== null && $dhwTempRiseK >= 1.0;
+        $dhwCorroborated = (float)$a['peakC'] >= 43.5 && $riseK >= 9.0
+            && $dhwTempRiseK !== null && $dhwTempRiseK >= 2.0
+            && (int)($a['hotWaterRawPoints'] ?? 0) >= 1;
         $mode = $a['dhwThresholdTs'] !== null || $dhwCorroborated ? 'dhw' : 'heating';
+        $setpointMode = $mode === 'dhw'
+            ? SEMDhwSetpointMode::classify($a['targetMaxDuringC'] ?? null) : null;
         $rampEndTs = $mode === 'dhw' && $a['dhwThresholdTs'] !== null
             ? (int)$a['dhwThresholdTs'] : (int)$a['heatingThresholdTs'];
         $rampMinutes = max(0.0, ($rampEndTs - (int)$a['startTs']) / 60.0);
@@ -243,6 +295,10 @@ final class SEMThermalCycles
         if ($incomplete || $riseK < $heatingRise || $trace < 10) {
             ++$s['incompleteCycles'];
             return;
+        }
+        if ($mode === 'dhw') {
+            SEMDhwSetpointMode::record($s['dhwSetpointModes'],
+                (int)$a['startTs'], $a['targetMaxDuringC'] ?? null);
         }
         $rampSamples = array_values(array_unique(array_filter(
             array_map('intval', $a['rampSampleTs'] ?? []),
@@ -334,6 +390,10 @@ final class SEMThermalCycles
             'outsideCAtStart' => $a['outsideCAtStart'] ?? null,
             'dhwTemperatureRiseK' => $dhwTempRiseK,
             'dhwConfirmedByHotWaterRise' => $dhwCorroborated,
+            'dhwClassificationMethod'=>$a['dhwThresholdTs'] !== null
+                ? 'flow_rise_threshold' : ($dhwCorroborated ? 'archived_hot_water_rise' : 'no_dhw_evidence'),
+            'dhwSetpointMode'=>$setpointMode,
+            'dhwTargetMaxDuringC'=>$a['targetMaxDuringC'] ?? null,
 
         ];
         if (count($s['recentCycles']) > 30) {
@@ -470,6 +530,12 @@ final class SEMThermalCycles
                 ? SEMElectricalFirst::report($s['electricalFirst'], (int)$s['startTs'])
                 : ['status'=>'not_started', 'candidates'=>0,
                     'coverageNote'=>'Strombasierte Kandidaten werden erst ab dem naechsten neuen Analyseschritt gesammelt.'],
+            'dhwSetpointModes'=>SEMDhwSetpointMode::report($s['dhwSetpointModes'] ?? null),
+            'rawWindow'=>$s['rawWindow'] ?? null,
+            'autoReducedRawWindows'=>(int)($s['autoReducedRawWindows'] ?? 0),
+            'dhwTemperatureEvents'=>isset($s['dhwReference']) && is_array($s['dhwReference'])
+                ? SEMDhwTemperatureEvents::report($s['dhwReference'],(int)$s['startTs'])
+                : ['status'=>'not_started','events'=>0],
             'runtimeValidation'=>$audit,
             'incompleteCycles' => $s['incompleteCycles'],
             'dhwTargetPairs' => $s['dhwTargetPairs'], 'dhwDemandSlots' => $s['dhwDemandSlots'],

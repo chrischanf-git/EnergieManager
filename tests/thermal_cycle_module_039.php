@@ -95,15 +95,19 @@ assert($r2['chunks']===2 && $r2['processedUntil']>$one);
 $state=json_decode($m->GetHeatCyclesProfile(),true,512,JSON_THROW_ON_ERROR);
 assert($state['heating']['cycles']>$r['heatingCycles']);
 assert(count($state['recentCycles'])>0);
-// Bounded raw read: larger window + tiny budget should fail closed and KEEP progress.
+// v0.3.18: A too-large raw archive window must be shortened automatically,
+// fully read and persisted (not falsely reported as a full checkpoint).
 $m->configure('HeatCycleChunkHours',168);$m->configure('HeatCycleRawCapPerStep',100);
-$fail=json_decode($m->ProcessHeatCyclesNext(),true,512,JSON_THROW_ON_ERROR);
-assert($fail['reason']==='heat_cycle_raw_archive_limit_or_error',json_encode($fail));
-assert(json_decode($m->GetHeatCyclesProfile(),true)['processedUntil']===$r2['processedUntil']);
+$reduced=json_decode($m->ProcessHeatCyclesNext(),true,512,JSON_THROW_ON_ERROR);
+assert($reduced['status']==='partial' && $reduced['chunks']===3,json_encode($reduced));
+assert($reduced['processedUntil']>$r2['processedUntil']);
+assert($reduced['adaptiveWindow']['retryCount']>=1 && $reduced['adaptiveWindow']['effectiveHours']<$reduced['adaptiveWindow']['requestedHours']);
+assert($reduced['adaptiveWindow']['recordsRead']<=100);
+assert(json_decode($m->GetHeatCyclesProfile(),true)['processedUntil']===$reduced['processedUntil']);
 // Non-data settings may change without a reset or invalidating the model.
 $m->configure('HeatCycleChunkHours',24);$m->configure('HeatCycleRawCapPerStep',7000);
 $r3=json_decode($m->ProcessHeatCyclesNext(),true,512,JSON_THROW_ON_ERROR);
-assert($r3['chunks']===3);
+assert($r3['chunks']===4);
 // Changing counter scale DOES require only new-cycle reset.
 $m->configure('HeatPumpHoursScale',0.016667);
 $change=json_decode($m->ProcessHeatCyclesNext(),true,512,JSON_THROW_ON_ERROR);
