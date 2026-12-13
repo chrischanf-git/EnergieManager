@@ -215,6 +215,10 @@
           g.append(card('BYD Ladezustand',fmt(live.batterySoc??diag.batterySoc,1),'%'));
           g.append(card('EcoFlow Gruppe',fmt(live.ecoflowSoc??diag.ecoflowSoc,1),'%','beide Stream 5000 AC zusammen'));
           g.append(card('Gültige Prognosefenster',fmt(diag.usableSlots),'von '+fmt((snap.slots||[]).length)));
+          const full=diag.forecastCoverage?.fullHours||{};
+          if(Number(full.total)>0){g.append(card('Vollständige Stunden',fmt(full.usable),'von '+fmt(full.total)+' nutzbar',
+            Number(full.unavailable)>0?'Es fehlen Daten in '+fmt(full.unavailable)+' Vollstunden.':
+              (Number(full.degraded)>0?'Alle Vollstunden nutzbar, teilweise mit Schätzungen.':'Vollständige Stunden sind abgedeckt.')));}
           g.append(card('Hausarchiv',fmt(diag.historicalHouseHourlySamples),'Stunden'));
           const learn=diag.analyzer||ov.analyzer||{};
           const learned=learn.status==='active'?'Aktiv':learn.status==='disabled'?'Aus':learn.status==='ready'?'Bereit':'Fallback';
@@ -229,7 +233,7 @@
             'Vor dem Einbau: '+fmt(learn.preWallboxHours)+' h ohne Wallbox. Nach dem Einbau: '+fmt(learn.pairedWallboxHours)+' h mit echter Wallbox-Messung. Fehlende neuere Werte gelten NICHT als 0 W.'));
           if(learn.enabled&&learn.status==='fallback')box.append(elm('div','sem-alert','Lernmodell nicht verwendet: '+(learn.rejectionReason||'Noch keine geeigneten Stunden')+'. Kurzzeitprognose weiterhin aktiv.'));
           const mainGrid=elm('div','sem-grid'),otherGrid=elm('div','sem-grid');
-          Array.from(g.children).forEach((item,index)=>([0,1,2,5,6,9].includes(index)?mainGrid:otherGrid).append(item));
+          Array.from(g.children).forEach((item,index)=>([0,1,2,5,6,8,10].includes(index)?mainGrid:otherGrid).append(item));
           box.append(mainGrid);
           const detail=elm('details','sem-advanced');
           detail.append(elm('summary','','Weitere Livewerte, Geräte und Prognosestatus'),otherGrid);
@@ -290,6 +294,20 @@
       function table(parent,cols,rows,empty='Noch keine Werte verfügbar'){const wrap=elm('div','sem-table-wrap');const t=elm('table','sem-table');const tr=elm('tr');cols.forEach(c=>tr.append(elm('th','',c[1])));const thead=elm('thead');thead.append(tr);t.append(thead);const body=elm('tbody');if(!rows.length){const rr=elm('tr'),cell=elm('td','',empty);cell.colSpan=cols.length;rr.append(cell);body.append(rr);}rows.forEach(row=>{const tr=elm('tr');cols.forEach(c=>{const td=elm('td',c[2]?'number':'',objectLabel(row[c[0]]??'–'));tr.append(td);});body.append(tr);});t.append(body);wrap.append(t);parent.append(wrap);}
       function renderAnalysis(){const box=node('sem-view-analysis');box.textContent='';const ov=overview();if(kind==='manager'){
           const snap=ov.snapshot||{},diag=ov.diagnostic||{};addSection(box,'Prognose der nächsten Stunden');renderForecastChart(box,snap.slots||[]);
+          const cov=diag.forecastCoverage||{},full=cov.fullHours||{};
+          if(Number(full.total)>0){
+            const fullNote=Number(full.unavailable)>0?'Fehlende vollständige Stunden: '+fmt(full.unavailable)+'.':
+              'Alle '+fmt(full.total)+' vollständigen Stunden nutzbar'+
+                (Number(full.degraded)>0?' (zum Teil mit Schätzwerten).':'.');
+            box.append(elm('div','sem-note',fullNote+' Der Gesamtstatus kann weiterhin „Teilweise gültig“ sein, wenn die angebrochene Stunde nicht von der PV-Stundenprognose erfasst wird. Für fehlende Zeitabschnitte gibt es kein freigegebenes PV-Budget.'));
+          }
+          if((cov.fractionalIntervals||[]).length){
+            const fractional=elm('details','sem-advanced');fractional.append(elm('summary','','Angebrochene Stunden und Gründe'));
+            table(fractional,[['time','Start'],['minutes','Minuten',true],['state','Datenstatus'],['issues','Hinweise']],
+              cov.fractionalIntervals.map(x=>({time:date(x.startTs),minutes:fmt(x.durationMinutes,1),
+                state:x.valid?'nutzbar':'nicht nutzbar',issues:(x.issues||[]).join(', ')||'–'})));
+            box.append(fractional);
+          }
           const learn=diag.analyzer||{};
           addSection(box,'Lernmodell / historische Quellen');
           table(box,[['field','Merkmal'],['value','Aktueller Stand']], [
@@ -513,6 +531,42 @@
                 box.append(detail);
               }
               box.append(elm('div','sem-small','Achtung: Eine übereinstimmende Dauer beweist noch keine Verdichtererkennung. Die Art des Betriebsstundenzählers und nicht erfasste Fremdverbraucher müssen berücksichtigt werden. Werte sind Schätzungen und dürfen nicht als zusätzlichen Strombedarf auf die Hausprognose addiert werden.'));
+            }
+            const electricFirst=heatCycles.electricalFirst||{};
+            addSection(box,'Strombasierte Erkennung · unabhängig vom Vorlauf');
+            if(electricFirst.status==='not_started'||!electricFirst.status){
+              box.append(elm('div','sem-note',electricFirst.coverageNote||'Nach dem nächsten neuen 5-Minuten-Analyseschritt verfügbar.'));
+            }else{
+              const ef=elm('div','sem-grid');
+              ef.append(card('Elektrische Lastimpulse',fmt(electricFirst.candidates),'Kandidaten','Hausleistung bereinigt um bekannte Verbraucher; kein Verdichterzähler.'));
+              ef.append(card('Heizen möglich',fmt(electricFirst.probableHeating),'mit Temperaturhinweis'));
+              ef.append(card('Warmwasser möglich',fmt(electricFirst.probableDhw),'mit Temperatur- und WW-Hinweis'));
+              ef.append(card('Nicht zuordenbar',fmt(electricFirst.unclassified),'elektrische Impulse','Ohne verlässlichen Temperaturbeleg bleiben es Fremdlast-Kandidaten.'));
+              box.append(ef);
+              box.append(elm('div','sem-small','Erfasst ab '+date(electricFirst.observedFromTs)+
+                ' · Stromwerte auswertbar: '+fmt(electricFirst.powerValid5minSlots)+
+                ' Rasterpunkte · Fremdlast-Daten unsicher bei '+fmt(electricFirst.uncertainApplianceCandidates)+' Kandidaten.'));
+              if(electricFirst.historicalCoverageIncomplete){
+                box.append(elm('div','sem-note',electricFirst.coverageNote||'Frühere Abschnitte wurden nicht nachberechnet.'));
+              }
+              if(Number(electricFirst.powerValid5minSlots||0)===0){
+                box.append(elm('div','sem-alert','Keine gültige bereinigte Hausleistung für die neuen Stromkandidaten. Hausgesamtverbrauch, Wallbox-Zeitgrenze und Archivierung der Geräteleistungen prüfen.'));
+              }
+              if(Number(heatCycles.heating?.cycles||0)+Number(heatCycles.dhw?.cycles||0)===0&&Number(electricFirst.candidates||0)>0){
+                box.append(elm('div','sem-note','Die temperaturgeführte Erkennung meldet 0 Zyklen, obwohl Stromimpulse vorliegen. Das deutet auf zu strenge Temperaturschwellen oder Datenlücken hin. Die Stromimpulse sind nur Prüfkandidaten; Parameter nicht unbesehen lockern.'));
+              }
+              if((electricFirst.recentCandidates||[]).length){
+                const efRecent=elm('details','sem-advanced');
+                efRecent.append(elm('summary','','Letzte Stromimpulse mit Temperaturabgleich'));
+                table(efRecent,[['time','Start'],['mode','Einordnung'],['minutes','Dauer min',true],['power','Ø Mehrleistung W',true],['kwh','Energie kWh',true],['flow','Vorlaufanstieg K',true],['reason','Beleg']],
+                  electricFirst.recentCandidates.slice(0,20).map(c=>({
+                    time:date(c.startTs),mode:c.mode==='probable_heating'?'Heizen möglich':c.mode==='probable_dhw'?'Warmwasser möglich':'Ungeklärt',
+                    minutes:fmt(c.durationMinutes,0),power:fmt(c.estimatedMeanExcessW,0),kwh:fmt(c.energyKWh,2),
+                    flow:fmt(c.supplyRiseK,1),reason:(c.classificationReason||'–')+(c.applianceCoverageUncertain?' · Fremdlast unsicher':'')
+                  })));
+                box.append(efRecent);
+              }
+              box.append(elm('div','sem-small','Unabhängig von der bisherigen thermischen Zyklenerkennung. Impulse werden NICHT zu den alten Heiz-/WW-Zyklen addiert; keine direkte Verdichterstrommessung und kein Zuschlag zur Hausprognose.'));
             }
             const extraCycle=elm('details','sem-advanced');
             extraCycle.append(elm('summary','','Weitere Zykluskennzahlen und Messbelege'),cycleMore);box.append(extraCycle);

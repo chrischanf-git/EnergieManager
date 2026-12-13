@@ -11,6 +11,7 @@ declare(strict_types=1);
  * genuine five-minute raw telemetry.
  */
 require_once __DIR__ . '/ElectroThermal.php';
+require_once __DIR__ . '/ElectricalFirst.php';
 require_once __DIR__ . '/ThermalRuntimeAudit.php';
 
 final class SEMThermalCycles
@@ -65,7 +66,8 @@ final class SEMThermalCycles
     public static function addSample(array &$s, int $ts, ?float $flowC, ?float $returnC,
         ?float $dhwC, ?float $targetC, array $config, ?int $flowAgeSeconds = 0,
         ?float $cleanHouseW = null, ?int $powerAgeSeconds = null,
-        ?float $outsideC = null, bool $applianceUncertain = false): void
+        ?float $outsideC = null, bool $applianceUncertain = false,
+        ?int $hotWaterAgeSeconds = null): void
     {
         $heatingRise = max(4.0, min(18.0, (float)($config['heatingRiseK'] ?? 8.0)));
         $dhwRise = max($heatingRise + 2.0, min(35.0, (float)($config['dhwRiseK'] ?? 16.0)));
@@ -85,6 +87,15 @@ final class SEMThermalCycles
         $powerPoint = ['ts'=>$ts,'w'=>$power,'age'=>$powerAgeSeconds,
             'outside'=>$outsideC,'uncertain'=>$applianceUncertain];
         $s['powerHistory'][] = $powerPoint;
+        // Independent electric-first detector runs BEFORE any FlowC validity
+        // check: missing or old temperatures must not suppress all candidates.
+        if (!isset($s['electricalFirst']) || !is_array($s['electricalFirst'])) {
+            $s['electricalFirst'] = SEMElectricalFirst::begin($ts);
+        }
+        SEMElectricalFirst::addSample($s['electricalFirst'], $ts, $power,
+            $powerAgeSeconds, $flowC, $flowAgeSeconds, $returnC,
+            $dhwC, $hotWaterAgeSeconds, $targetC, $outsideC,
+            $applianceUncertain, $config);
         if (($s['lastSlotTs'] ?? null) !== null && $ts !== (int)$s['lastSlotTs'] + self::STEP_SECONDS) {
             self::finish($s, (int)$s['lastSlotTs'], true, $heatingRise);
             $s['history'] = [];
@@ -455,6 +466,10 @@ final class SEMThermalCycles
                 'missingOrStale5minSlots'=>$s['unpairedPowerPoints'],
                 'validPercent'=>round(100.0*$s['validPowerPoints'] / max(1,$s['validPowerPoints']+$s['unpairedPowerPoints']),1)],
             'electricalPatterns'=>$context,
+            'electricalFirst' => isset($s['electricalFirst']) && is_array($s['electricalFirst'])
+                ? SEMElectricalFirst::report($s['electricalFirst'], (int)$s['startTs'])
+                : ['status'=>'not_started', 'candidates'=>0,
+                    'coverageNote'=>'Strombasierte Kandidaten werden erst ab dem naechsten neuen Analyseschritt gesammelt.'],
             'runtimeValidation'=>$audit,
             'incompleteCycles' => $s['incompleteCycles'],
             'dhwTargetPairs' => $s['dhwTargetPairs'], 'dhwDemandSlots' => $s['dhwDemandSlots'],

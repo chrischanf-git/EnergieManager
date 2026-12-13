@@ -1026,6 +1026,7 @@ class EnergyAnalyzer extends IPSModuleStrict
         $maxFlowAge = max(10, min(180, $this->ReadPropertyInteger('HeatCycleSampleMaxAgeMinutes'))) * 60;
         $values = [];
         $flowAges = [];
+        $hotWaterAges = [];
         $houseAges = [];
         $otherAges = [];
         try {
@@ -1053,6 +1054,9 @@ class EnergyAnalyzer extends IPSModuleStrict
                 if ($role === 'FlowC') {
                     $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
                         $start,$end,$step,$maxAge,$range[0],$range[1],$remaining,$flowAges);
+                } elseif ($role === 'HotWaterC') {
+                    $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
+                        $start,$end,$step,$maxAge,$range[0],$range[1],$remaining,$hotWaterAges);
                 } elseif ($role === 'HousePower') {
                     $values[$role] = $this->readHeatCycleResampled($archive, $sources[$role],
                         $start,$end,$step,$maxAge,$range[0],$range[1],$remaining,$houseAges);
@@ -1125,7 +1129,7 @@ class EnergyAnalyzer extends IPSModuleStrict
                 $flowAges[$i] ?? null,
                 $cleanHouse, $houseAges[$i] ?? null,
                 $values['OutsideC'][$i] ?? null,
-                $uncertainOtherLoads);
+                $uncertainOtherLoads, $hotWaterAges[$i] ?? null);
         }
         $state['nextTs'] = $end;
         ++$state['chunks'];
@@ -1155,6 +1159,11 @@ class EnergyAnalyzer extends IPSModuleStrict
             'electricallyCorroboratedHeating'=>$report['heating']['electricallyCorroboratedCycles'],
             'electricallyCorroboratedDhw'=>$report['dhw']['electricallyCorroboratedCycles'],
             'electricCoveragePercent'=>$report['electricalCoverage']['validPercent'],
+            'electricFirstCandidates'=>$report['electricalFirst']['candidates'] ?? 0,
+            'electricFirstProbableHeating'=>$report['electricalFirst']['probableHeating'] ?? 0,
+            'electricFirstProbableDhw'=>$report['electricalFirst']['probableDhw'] ?? 0,
+            'electricFirstUnclassified'=>$report['electricalFirst']['unclassified'] ?? 0,
+            'electricFirstCoverageIncomplete'=>$report['electricalFirst']['historicalCoverageIncomplete'] ?? false,
             'runtimeValidationStatus'=>$report['runtimeValidation']['status'] ?? 'not_collected_yet',
             'runtimeComparableDays'=>$report['runtimeValidation']['comparableDays'] ?? 0,
             'runtimeCounterHoursComparable'=>$report['runtimeValidation']['counterHoursComparable'] ?? null,

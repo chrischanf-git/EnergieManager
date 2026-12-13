@@ -1,3 +1,17 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.16
+
+## Neue unabhängige strombasierte Wärmepumpen-Kandidaten
+
+- **EnergyAnalyzer / Heizzyklen** erkennt zusätzlich eigenständige **elektrische Leistungsimpulse** im um bekannte Verbraucher bereinigten Hausverbrauch. Das funktioniert auch bei lückenhaften Vorlauf-Rohwerten. Nur wenn tatsächlich archivierte Vorlauf- und ggf. Warmwassertemperaturen dazu passen, wird ein Ereignis als *wahrscheinliches* Heizen oder Warmwasser eingeordnet. Sonst bleibt es ein **unbekannter Stromimpuls**; keine vermeintlich gemessenen Verdichterstarts.
+- Neue getrennte Ergebnisse `electricalFirst` unter `SEA_GetHeatCyclesProfile(...)` und auf der Heizzyklen-Seite (Kandidaten, mögliche Heiz-/WW-Phasen, unklare Impulse, Belegdichte, Erfassungsbeginn und saisonale Verteilung).
+- **Abwärtskompatibel**: Die bestehende 5-Minuten-Zyklenerkennung bleibt erhalten und ihre A/B-Analyse-Checkpoints bleiben lesbar. Stromkandidaten werden erst ab dem **nächsten noch nicht analysierten Zeitraum** erfasst; Teilabdeckung wird ehrlich angegeben. Kein automatischer Reset.
+- **EnergyManager / Stundenprognose**: Zusatzdiagnose `forecastCoverage` trennt volle zukünftige Stunden und angebrochene Stunden. Ein nicht abgedeckter aktueller Stundenrest bleibt ungültig und der v1-Gesamtstatus bleibt konservativ `partial`. SmartCharge erhält **kein künstlich freigegebenes PV-Budget** und keine Schemaänderung.
+- **Keine neuen Instanzen oder Variablen nötig.** Hauptverbrauchsmodell, Heizkontext, Wasch-/Trocknerprofile und Speicherplanung werden nicht verändert.
+
+Ausführliche Diagnose und Updatehinweise: [`docs/v0.3.16-electrical-first-and-hour-coverage.md`](docs/v0.3.16-electrical-first-and-hour-coverage.md).
+
+---
+
 # Symcon EnergyManager / EnergyAnalyzer 0.3.15
 
 ## Behoben: 5-Minuten-Heizzyklusanalyse bleibt bei 74,1 % stehen

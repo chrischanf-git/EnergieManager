@@ -1412,6 +1412,41 @@ class EnergyManager extends IPSModuleStrict
             }
         }
         $analyzerInfo['forecastSources'] = $sourceCounts;
+        // Separately assess full clock-hours and the current/last fractional
+        // intervals. A missing first partial hour is not equivalent to a
+        // missing full future hour. Do NOT downgrade/upgrade the v1 public
+        // status or invent an available PV budget for an uncovered interval.
+        $fullHours = ['total'=>0,'usable'=>0,'unavailable'=>0,'degraded'=>0];
+        $fractional = [];
+        foreach ($slots as $slot) {
+            $startTs = (int)$slot['startTs'];
+            $endTs = (int)$slot['endTs'];
+            if ($startTs % 3600 === 0 && $endTs % 3600 === 0
+                && $endTs - $startTs === 3600) {
+                ++$fullHours['total'];
+                if ($slot['valid']) { ++$fullHours['usable']; }
+                else { ++$fullHours['unavailable']; }
+                if ($slot['quality'] === 'degraded') { ++$fullHours['degraded']; }
+            } else {
+                $fractional[] = [
+                    'startTs'=>$startTs, 'endTs'=>$endTs,
+                    'durationMinutes'=>round(($endTs-$startTs)/60.0,1),
+                    'valid'=>$slot['valid'], 'issues'=>$slot['issues'],
+                    'currentHour'=>$startTs === $now && $startTs % 3600 !== 0
+                ];
+            }
+        }
+        $fullHours['status'] = $fullHours['total'] === 0 ? 'not_available'
+            : ($fullHours['usable'] === 0 ? 'unavailable'
+                : ($fullHours['unavailable'] > 0 ? 'partial'
+                    : ($fullHours['degraded'] > 0 ? 'valid_with_estimates' : 'valid')));
+        $coverageDetail = [
+            'fullHours'=>$fullHours,
+            'fractionalIntervals'=>$fractional,
+            'initialPartialHourUncovered'=>$initialPvGap,
+            'overallStatus'=>$snapshot['status'],
+            'note'=>'Der v1-Gesamtstatus bleibt aus Sicherheitsgruenden partial, falls ein Abschnitt nicht abgedeckt ist oder schaetzungsbasierte Daten vorliegen. Vollstaendige Stunden werden separat gezaehlt. Kein fehlender PV-Bereich wird als freier Ueberschuss freigegeben.'
+        ];
         $diag = [
             'analyzer' => $analyzerInfo,
             'status' => $snapshot['status'], 'builtAt' => $now, 'issues' => $snapshot['issues'],
@@ -1433,6 +1468,7 @@ class EnergyManager extends IPSModuleStrict
             'usableSlots' => $usable,
             'invalidSlots' => $invalid,
             'initialPvGap' => $initialPvGap,
+            'forecastCoverage' => $coverageDetail,
             'invalidSlotSamples' => array_slice(array_map(static fn(array $slot): array => [
                 'startTs' => $slot['startTs'], 'endTs' => $slot['endTs'],
                 'pvW' => $slot['pvW'], 'houseW' => $slot['houseW'], 'issues' => $slot['issues']
