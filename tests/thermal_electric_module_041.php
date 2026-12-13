@@ -91,7 +91,7 @@ assert(isset($r['electricCoveragePercent']),json_encode($r));
 assert($r['status']==='partial' && $r['chunks']===1, json_encode($r));
 assert($r['heatingCycles']>0, json_encode($r));
 assert($r['runtimeHoursDelta']>0.0);
-assert(!empty($GLOBALS['attrs'][31376]['HeatCycleCheckpointCurrent']));
+assert(!empty($GLOBALS['attrs'][31376]['HeatShardManifest']));
 assert(empty($GLOBALS['attrs'][31376]['AnalysisShardManifest']), 'main model was not touched');
 $one=$r['processedUntil'];
 $GLOBALS['lastArchiveBump']=600; // live archive index timestamp changes on each run; not a settings change

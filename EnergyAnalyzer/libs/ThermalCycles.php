@@ -11,6 +11,7 @@ declare(strict_types=1);
  * genuine five-minute raw telemetry.
  */
 require_once __DIR__ . '/ElectroThermal.php';
+require_once __DIR__ . '/ThermalRuntimeAudit.php';
 
 final class SEMThermalCycles
 {
@@ -28,6 +29,8 @@ final class SEMThermalCycles
             'heating' => self::emptyCycleStats(), 'dhw' => self::emptyCycleStats(),
             'powerHistory'=>[], 'validPowerPoints'=>0, 'unpairedPowerPoints'=>0,
             'electricalBySeasonDaypart'=>[], 'electricalByOutsideBand'=>[],
+            'electricalByOutsideDaypart'=>[],
+            'runtimeAudit'=>SEMThermalRuntimeAudit::begin(),
             'incompleteCycles' => 0, 'recentCycles' => [],
             'history' => [], 'active' => null, 'lastSlotTs' => null,
             'dhwDemandSlots' => 0, 'dhwTargetPairs' => 0,
@@ -263,15 +266,32 @@ final class SEMThermalCycles
         if ($trace > 60) { ++$stat['longerThan60Minutes']; }
         unset($stat);
         if (($electric['matched'] ?? false) === true) {
+            // v0.3.14: day-aligned counter/house-power comparison is maintained
+            // independently from the legacy cycle statistics. Old checkpoints
+            // lazily acquire this ledger without forcing a history reset.
+            SEMThermalRuntimeAudit::electricCycle($s, $mode, $electric,
+                $confidence !== 'low' && !$electric['applianceCoverageUncertain']);
             $buckets = SEMElectroThermal::bucket((int)$a['startTs'], $a['outsideCAtStart'] ?? null);
             foreach (['electricalBySeasonDaypart'=>$buckets['season'].'|'.$buckets['daypart'],
-                      'electricalByOutsideBand'=>$buckets['outsideBandStartC'] === null ? null : (string)$buckets['outsideBandStartC']] as $group=>$key) {
+                      'electricalByOutsideBand'=>$buckets['outsideBandStartC'] === null ? null : (string)$buckets['outsideBandStartC'],
+                      'electricalByOutsideDaypart'=>$buckets['outsideBandStartC'] === null ? null
+                          : $buckets['outsideBandStartC'].'|'.$buckets['daypart']] as $group=>$key) {
                 if ($key === null) { continue; }
                 $bucketKey = $mode.'|'.$key;
                 $b = $s[$group][$bucketKey] ?? ['cycles'=>0, 'totalKWh'=>0.0,'totalMinutes'=>0.0];
                 ++$b['cycles'];
                 $b['totalKWh'] += (float)$electric['estimatedEnergyKWh'];
                 $b['totalMinutes'] += (float)$electric['estimatedActiveMinutes'];
+                $b['powerSamples'] = (int)($b['powerSamples'] ?? 0) + 1;
+                $b['totalPowerW'] = (float)($b['totalPowerW'] ?? 0.0)
+                    + (float)$electric['estimatedMeanExcessW'];
+                if ($confidence !== 'low' && !$electric['applianceCoverageUncertain']) {
+                    $b['cleanCycles'] = (int)($b['cleanCycles'] ?? 0) + 1;
+                    $b['cleanMinutes'] = (float)($b['cleanMinutes'] ?? 0.0)
+                        + (float)$electric['estimatedActiveMinutes'];
+                    $b['cleanKWh'] = (float)($b['cleanKWh'] ?? 0.0)
+                        + (float)$electric['estimatedEnergyKWh'];
+                }
                 $s[$group][$bucketKey] = $b;
             }
         }
@@ -346,6 +366,7 @@ final class SEMThermalCycles
             } elseif ($delta >= -0.0001 && $delta <= $elapsedHours + 0.15) {
                 $counter['runtimeHoursDelta'] += max(0.0, $delta);
                 ++$counter['validIntervals'];
+                SEMThermalRuntimeAudit::counterInterval($s, (int)$lastTs, $ts, max(0.0, $delta));
             } else {
                 ++$counter['implausibleIntervals'];
                 self::appendCounterAnomaly($counter,'implausible_increment',$ts,(float)$counter['lastHours'],$totalHours,$elapsedHours);
@@ -391,19 +412,32 @@ final class SEMThermalCycles
             ];
         }
         $context = [];
-        foreach (['electricalBySeasonDaypart'=>'seasonDaypart', 'electricalByOutsideBand'=>'outsideBand'] as $group=>$label) {
+        foreach (['electricalBySeasonDaypart'=>'seasonDaypart',
+                  'electricalByOutsideBand'=>'outsideBand',
+                  'electricalByOutsideDaypart'=>'outsideDaypart'] as $group=>$label) {
             $context[$label] = [];
             foreach (($s[$group] ?? []) as $key=>$b) {
                 $n = (int)($b['cycles'] ?? 0);
                 if ($n < 1) { continue; }
                 $context[$label][] = ['group'=>$key, 'cycles'=>$n,
                     'meanEstimatedKWh'=>round((float)$b['totalKWh']/$n,3),
-                    'meanEstimatedMinutes'=>round((float)$b['totalMinutes']/$n,1)];
+                    'meanEstimatedMinutes'=>round((float)$b['totalMinutes']/$n,1),
+                    'meanEstimatedPowerW'=>!empty($b['powerSamples'])
+                        ? round((float)($b['totalPowerW'] ?? 0) / (int)$b['powerSamples'],0) : null,
+                    'cleanCorroboratedCycles'=>(int)($b['cleanCycles'] ?? 0),
+                    'meanCleanEstimatedKWh'=>!empty($b['cleanCycles'])
+                        ? round((float)($b['cleanKWh'] ?? 0) / (int)$b['cleanCycles'],3) : null,
+                    'meanCleanEstimatedMinutes'=>!empty($b['cleanCycles'])
+                        ? round((float)($b['cleanMinutes'] ?? 0) / (int)$b['cleanCycles'],1) : null,
+                    'evidenceLevel'=>$n>=20 && (int)($b['cleanCycles']??0)>=12
+                        ? 'good_sample' : ($n>=8 ? 'limited_sample' : 'few_cycles')];
             }
             usort($context[$label], static fn(array $a, array $b): int =>
                 $b['cycles'] <=> $a['cycles']);
         }
-        $counter = $s['counter'];        $totalFlow = max(1, (int)$s['validFlowPoints']);
+        $counter = $s['counter'];
+        $audit=SEMThermalRuntimeAudit::report($s);
+        $totalFlow = max(1, (int)$s['validFlowPoints']);
         return [
             'schemaVersion' => 1, 'algorithmVersion' => self::VERSION,
             'status' => (int)$s['nextTs'] >= (int)$s['endTs'] ? 'completed' : 'partial',
@@ -421,6 +455,7 @@ final class SEMThermalCycles
                 'missingOrStale5minSlots'=>$s['unpairedPowerPoints'],
                 'validPercent'=>round(100.0*$s['validPowerPoints'] / max(1,$s['validPowerPoints']+$s['unpairedPowerPoints']),1)],
             'electricalPatterns'=>$context,
+            'runtimeValidation'=>$audit,
             'incompleteCycles' => $s['incompleteCycles'],
             'dhwTargetPairs' => $s['dhwTargetPairs'], 'dhwDemandSlots' => $s['dhwDemandSlots'],
             'settings' => $s['settings'] ?? [],
@@ -435,7 +470,7 @@ final class SEMThermalCycles
                 'recentAnomalies' => $counter['recentAnomalies'] ?? [],
             ],
             'recentCycles' => array_reverse($s['recentCycles']),
-            'note' => 'Elektrische Evidenz: groessere Hausleistungs-Aenderung in zeitlichem Zusammenhang mit dem Vorlaufanstieg, bereits vorhandene Verbraucher werden falls messbar abgezogen. Das ist KEINE getrennt gemessene Verdichterleistung und kann durch andere Geraete beeinflusst werden. Temperaturen, Jahreszeit und Tageszeit werden nur fuer diagnostische Muster verglichen. Vorlaufanstieg bis zum Erkennungsschwellenwert (meanRampMinutes) ist ein Temperaturindikator, NICHT eine gemessene Verdichterlaufzeit. meanDurationMinutes ist nur die laengere Temperaturspur bis zur Abkuehlung, die oft 100+ min dauert. Reale Rohdatenfrequenz durch flowFresh5minPercent / flowHeldOver15minPercent erkennbar. Betriebsstundensumme nur als Zaehlerstandsdifferenzen. Kein automatischer Zuschlag zur Hausprognose.'
+            'note' => 'v0.3.14: Zusaetzlicher kalendertagbezogener Betriebsstunden-Vergleich (nur Diagnose). Elektrische Evidenz: groessere Hausleistungs-Aenderung in zeitlichem Zusammenhang mit dem Vorlaufanstieg, bereits vorhandene Verbraucher werden falls messbar abgezogen. Das ist KEINE getrennt gemessene Verdichterleistung und kann durch andere Geraete beeinflusst werden. Temperaturen, Jahreszeit und Tageszeit werden nur fuer diagnostische Muster verglichen. Vorlaufanstieg bis zum Erkennungsschwellenwert (meanRampMinutes) ist ein Temperaturindikator, NICHT eine gemessene Verdichterlaufzeit. meanDurationMinutes ist nur die laengere Temperaturspur bis zur Abkuehlung, die oft 100+ min dauert. Reale Rohdatenfrequenz durch flowFresh5minPercent / flowHeldOver15minPercent erkennbar. Betriebsstundensumme nur als Zaehlerstandsdifferenzen. Kein automatischer Zuschlag zur Hausprognose.'
         ];
     }
 }

@@ -147,6 +147,9 @@ final class SEMHeatingOutlook
                             'meanEstimatedKWh'=>round((float)$electric['meanEstimatedKWh'],3),
                             'meanEstimatedMinutes'=> is_numeric($electric['meanEstimatedMinutes'] ?? null)
                                 ? round((float)$electric['meanEstimatedMinutes'],1) : null,
+                            'meanEstimatedPowerW'=>is_numeric($electric['meanEstimatedPowerW'] ?? null)
+                                ? round((float)$electric['meanEstimatedPowerW']) : null,
+                            'cleanCorroboratedCycles'=>(int)($electric['cleanCorroboratedCycles'] ?? 0),
                             'provisional'=>!$cycleCompleted,
                         ];
                         ++$electricalSlots;
@@ -167,6 +170,15 @@ final class SEMHeatingOutlook
             'hoursWithWeather'=>$weatherSlots, 'supportedHours'=>$supported,
             'limitedHours'=>$limited, 'hoursWithElectricalReference'=>$electricalSlots,
             'dhwDemandMeasuredNow'=>$dhwDemandNow, 'slots'=>$slots,
+            'runtimeValidation'=>[
+                'status'=>$cycles['runtimeValidation']['status'] ?? 'not_collected_yet',
+                'comparableDays'=>$cycles['runtimeValidation']['comparableDays'] ?? 0,
+                'counterHoursComparable'=>$cycles['runtimeValidation']['counterHoursComparable'] ?? null,
+                'electricPulseHoursComparable'=>$cycles['runtimeValidation']['electricPulseHoursComparable'] ?? null,
+                'cleanElectricPulseHoursComparable'=>$cycles['runtimeValidation']['cleanElectricPulseHoursComparable'] ?? null,
+                'meanAbsDifferenceMinutesPerDay'=>$cycles['runtimeValidation']['meanAbsDifferenceMinutesPerDay'] ?? null,
+                'totalRatio'=>$cycles['runtimeValidation']['totalRatio'] ?? null,
+            ],
             'appliedToHouseForecast'=>false, 'appliedToSmartChargeBudget'=>false,
             'note'=>'Nur Vergleich von historischen Vorlauf-/Ruecklauf-Indikatoren mit Wetter und Tageszeit. Der Prozentwert ist der Anteil der HEIZsignale unter eindeutig klassifizierten Stunden, NICHT die Verdichter-Einschaltwahrscheinlichkeit. Die elektrische Referenz ist ein geschätzter Verbrauch PRO erkanntem Ereignis, keine Stundenprognose. Keine Leistungsaddition, keine Steuerung, keine Aenderung an SEM_GetForecast. Erst mit zeitlich unabhaengigem Prognose-Ist-Vergleich fuer eine Korrektur kalibrieren.'
         ];

@@ -116,7 +116,7 @@ final class SEMFormLayout
         }
         $actionList=[self::panel('Analyse starten · Fortschritt', $startItems, true)];
         $actionGroups=[
-            'Ergebnisse und Lernmodell'=>['SEA_GetProfile','SEA_GetForecastModel','SEA_GetLinkedProfile','SEA_GetThermalProfile','SEA_GetHeatCyclesProfile','SEA_GetApplianceProfile'],
+            'Ergebnisse und Lernmodell'=>['SEA_GetProfile','SEA_GetForecastModel','SEA_GetLinkedProfile','SEA_GetThermalProfile','SEA_GetHeatCyclesProfile','SEA_GetHeatCycleStorageStatus','SEA_GetApplianceProfile'],
             'Datenquellen und Plausibilität'=>['SEA_CheckSources','SEA_GetWallboxBoundary','SEA_FindArchiveCandidates','SEA_FindArchiveAlternatives','SEA_GetQualityReport','SEA_GetArchiveStorageDiagnostics'],
             'Analyse gezielt zurücksetzen (Vorsicht)'=>['SEA_ResetLinkedAnalysis','SEA_ResetThermalAnalysis','SEA_ResetHeatCycles','SEA_ResetApplianceAnalysis','SEA_ResetAnalysis'],
             'Fehlerdiagnose'=>['SEA_GetDashboardTransportDiagnostics']

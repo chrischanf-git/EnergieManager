@@ -1,3 +1,43 @@
+# Symcon EnergyManager / EnergyAnalyzer 0.3.15
+
+## Behoben: 5-Minuten-Heizzyklusanalyse bleibt bei 74,1 % stehen
+
+- Die gesamte Heizzyklusanalyse wird nicht mehr in einem einzelnen wachsenden
+  Attribut (`HeatCycleCheckpointCurrent`) gespeichert. **12 getrennte, persistente
+  und komprimierte Komponenten in A/B-Bänken** mit Prüfsummen und atomar
+  veröffentlichtem Manifest vermeiden das 192-KiB-Limit des bisherigen Codecs.
+- **Automatische Migration ohne Reset**: Vorhandene v0.3.13/0.3.14-Checkpoints
+  werden beim nächsten Analyseschritt gelesen und übernommen. Erst nach zwei
+  erfolgreich gesicherten A/B-Generationen werden die alten großen Attribute
+  freigegeben. Bei Fehlern bleibt der letzte gültige Stand erhalten.
+- Neue Aktion **„Heizzyklen: persistente Speicherung prüfen (A/B)“** in
+  Instanzkonfiguration und Visualisierung; zeigt Speichermodus, Prüfsummen,
+  Teilgrößen und tatsächlichen Fortschritt.
+- Die Heizzyklen-Seite weist deutlicher auf schwache elektrische Bestätigung
+  von Warmwasserzyklen und fortgeschriebene alte Vorlaufwerte hin.
+- **Kein Zurücksetzen** von Heizzyklen, Verbrauchslernmodell, Wärmekontext,
+  Waschprofilen oder SmartCharge nötig; keine Änderung von `SEM_GetForecast()`.
+
+**Installationsreihenfolge und Bewertung der 74,1-%-Diagnose:**
+[`docs/v0.3.15-heat-cycle-storage.md`](docs/v0.3.15-heat-cycle-storage.md).
+
+---
+
+# Symcon EnergyManager / EnergyAnalyzer 0.3.14
+
+## Neu – Tagesabgleich Heizzyklen mit Betriebsstundenzähler
+
+- **EnergyAnalyzer → Heizzyklen**: neu ausgewertete elektrische Heiz-/Warmwasserphasen werden mit dem **archivierten Betriebsstundenzähler** nach Kalendertag verglichen. Berücksichtigt werden Zählerabdeckung, Sommer-/Winterzeit, unplausible Sprünge, lange Zählerpausen und doppelt zugeordnete elektrische Impulse. Ein Vergleich wird erst ab ausreichender Zahl vergleichbarer Tage angeboten.
+- **Mehr Wetter-/Tageszeitstatistik**: elektrisch geschätzte Laufzeit, kWh und Mehrleistung in W je Temperaturgruppe sowie neue kombinierte Temperatur-/Tageszeitgruppen; kennzeichnet unsichere Fremdverbraucherabdeckung und geringe Fallzahlen.
+- **Neue Oberfläche**: Die Zähler-Gegenprobe steht auf der Seite **Heizzyklen** direkt unter dem Fortschritt; ausführliche Monats- und Tageswerte sind eingeklappt. Der EnergyManager zeigt im unabhängigen Wärmepumpenausblick eine kurze Zusammenfassung.
+- **Schonende Speicherung**: maximal 45 Tages- und 190 Monatsbuckets im persistenten kleinen Checkpoint. Verarbeitete historische Stunden werden beim Update **nicht** zurückgesetzt oder nachträglich erfunden.
+- **Unverändert**: abgeschlossene Archiv-/Heizkontextanalyse, Lernmodell, Wallbox-Zeitgrenze, 48h Wetterexport, SmartCharge-Schnittstelle `SEM_GetForecast()` und Simulationsbetrieb. Die Erkenntnisse dienen zunächst ausschließlich als Diagnose und verändern keine Hausprognose.
+
+**Besonders wichtig:** Die Betriebsstundenvariable kann eine andere Bedeutung als reine Verdichterlaufzeit haben. Alle elektrischen Leistungen sind indirekte Schätzungen aus der **Hausgesamtleistung**, nicht aus einem eigenen Wärmepumpenzähler. Bei vollständiger alter 5-Minuten-Analyse kann für einen historischen Rückblick *optional ausschließlich diese Analyse* neu gerechnet werden – nie das aktive Hausverbrauchs-Lernmodell.
+
+Weitere Details: `docs/v0.3.14-runtime-validation.md`.
+
+---
 
 # Symcon EnergyManager / EnergyAnalyzer 0.3.13
 
